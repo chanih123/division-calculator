@@ -8,5 +8,8 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // The default pool fails with "failed to find the current suite" when several
+    // test files run together on this machine; forks is stable.
+    pool: "forks",
   },
 });

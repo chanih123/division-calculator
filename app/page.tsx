@@ -1,10 +1,29 @@
+import { Suspense } from "react";
+import { redirect } from "next/navigation";
+import { createClient } from "@/lib/supabase/server";
+import { HomeContent } from "./home-content";
+
+// Cache Components: reading the session cookie is request-time data, so it lives inside <Suspense>.
 export default function Home() {
   return (
-    <main className="flex flex-1 flex-col items-center justify-center gap-4 px-6 text-center">
-      <h1 className="text-4xl font-bold">מחשבון חלוקה</h1>
-      <p className="max-w-md text-lg text-zinc-600 dark:text-zinc-400">
-        חישוב מי חייב כמה למי אחרי יציאה, טיול או מסיבה משותפת.
-      </p>
-    </main>
+    <Suspense fallback={<main className="flex-1" aria-busy="true" />}>
+      <SignedInHome />
+    </Suspense>
   );
+}
+
+async function SignedInHome() {
+  const supabase = await createClient();
+  // getUser() verifies the session with Supabase; proxy.ts only does an optimistic check.
+  const { data } = await supabase.auth.getUser();
+  if (!data.user) redirect("/login");
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("display_name")
+    .eq("id", data.user.id)
+    .maybeSingle();
+
+  const name = profile?.display_name ?? (data.user.user_metadata?.display_name as string | undefined) ?? "";
+  return <HomeContent name={name} />;
 }

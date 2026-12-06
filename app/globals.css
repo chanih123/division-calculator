@@ -1,21 +1,26 @@
 @import "tailwindcss";
 
+/* Design palette from CLAUDE.md. Light only. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f3f8fb;
+  --foreground: #0f2a3d;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-heebo);
-}
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --color-ink: #0f2a3d;
+  --color-ink-soft: #556877;
+  --color-link: #1a5f86;
+  --color-primary: #bfe3f5;
+  --color-on-primary: #0b3a57;
+  --color-tint: #e3f0f7;
+  --color-line: #d5e4ec;
+  --color-divider: #eef3f6;
+  --color-danger: #a12d2d;
+  --color-danger-bg: #fbeaea;
 }
 
 body {
