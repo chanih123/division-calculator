@@ -1,0 +1,729 @@
+// @vitest-environment node
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createTestDb, type TestDb } from "./setup";
+
+/**
+ * Proves the Row Level Security rules from docs/spec.md ("תפקידים והרשאות")
+ * against the real migrations, in an in-memory Postgres (no Docker).
+ */
+
+let db: TestDb;
+
+beforeAll(async () => {
+  db = await createTestDb();
+}, 60_000);
+
+afterAll(async () => {
+  await db?.close();
+});
+
+const DENIED = /row-level security|permission denied/;
+
+interface Scenario {
+  eventId: string;
+  token: string;
+  organizer: string;
+  alice: string;
+  bob: string;
+  outsider: string;
+  organizerUnit: string;
+  aliceUnit: string;
+  bobUnit: string;
+}
+
+/**
+ * An open event: the organizer created it with their own unit, Alice and Bob
+ * each added a unit through the invite link, and an outsider is not part of it.
+ */
+async function setupEvent(): Promise<Scenario> {
+  const organizer = await db.createUser("מארגנת");
+  const alice = await db.createUser("אליס");
+  const bob = await db.createUser("בוב");
+  const outsider = await db.createUser("זר");
+
+  const [{ id: eventId }] = await db.as<{ id: string }>(
+    organizer,
+    "select public.create_event($1, 'byHeadcount', $2, $3) as id",
+    ["סופ\"ש בצפון", "משפחת מארגנת", 4],
+  );
+  const [{ invite_token: token }] = await db.admin<{ invite_token: string }>(
+    "select invite_token from public.events where id = $1",
+    [eventId],
+  );
+  const [{ id: organizerUnit }] = await db.admin<{ id: string }>(
+    "select id from public.units where event_id = $1",
+    [eventId],
+  );
+  const [{ id: aliceUnit }] = await db.as<{ id: string }>(
+    alice,
+    "select public.add_unit_via_invite($1, $2, $3) as id",
+    [token, "משפחת אליס", 3],
+  );
+  const [{ id: bobUnit }] = await db.as<{ id: string }>(
+    bob,
+    "select public.add_unit_via_invite($1, $2, $3) as id",
+    [token, "משפחת בוב", 3],
+  );
+
+  return { eventId, token, organizer, alice, bob, outsider, organizerUnit, aliceUnit, bobUnit };
+}
+
+/** Adds an expense as the given user, shared by the given units. Returns its id. */
+async function addExpense(
+  userId: string,
+  eventId: string,
+  paidBy: string,
+  amount: number,
+  unitIds: string[],
+): Promise<string> {
+  const [{ id }] = await db.as<{ id: string }>(
+    userId,
+    `insert into public.expenses (event_id, amount, paid_by_unit_id)
+     values ($1, $2, $3) returning id`,
+    [eventId, amount, paidBy],
+  );
+  for (const unitId of unitIds) {
+    await db.as(
+      userId,
+      `insert into public.expense_participants (expense_id, unit_id, event_id)
+       values ($1, $2, $3)`,
+      [id, unitId, eventId],
+    );
+  }
+  return id;
+}
+
+async function setStatus(s: Scenario, status: "open" | "closed"): Promise<void> {
+  await db.as(s.organizer, "update public.events set status = $1 where id = $2", [
+    status,
+    s.eventId,
+  ]);
+}
+
+describe("visibility", () => {
+  it("an outsider sees nothing of the event", async () => {
+    const s = await setupEvent();
+    await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit, s.bobUnit]);
+
+    for (const table of [
+      "events",
+      "units",
+      "unit_members",
+      "event_organizers",
+      "expenses",
+      "expense_participants",
+      "transfers",
+    ]) {
+      const column = table === "events" ? "id" : "event_id";
+      const rows = await db.as(s.outsider, `select * from public.${table} where ${column} = $1`, [
+        s.eventId,
+      ]);
+      expect(rows, table).toHaveLength(0);
+    }
+  });
+
+  it("a participant sees all expenses and all units of the event", async () => {
+    const s = await setupEvent();
+    await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit, s.bobUnit]);
+    await addExpense(s.organizer, s.eventId, s.organizerUnit, 5_000, [s.organizerUnit]);
+
+    const expenses = await db.as(s.bob, "select id from public.expenses where event_id = $1", [
+      s.eventId,
+    ]);
+    const units = await db.as(s.bob, "select id from public.units where event_id = $1", [
+      s.eventId,
+    ]);
+    expect(expenses).toHaveLength(2);
+    expect(units).toHaveLength(3);
+  });
+
+  it("profiles are visible only to people who share an event", async () => {
+    const s = await setupEvent();
+    const seenByBob = await db.as(s.bob, "select id from public.profiles where id = $1", [s.alice]);
+    const seenByOutsider = await db.as(s.outsider, "select id from public.profiles where id = $1", [
+      s.alice,
+    ]);
+    expect(seenByBob).toHaveLength(1);
+    expect(seenByOutsider).toHaveLength(0);
+  });
+
+  it("someone who is not signed in cannot read anything", async () => {
+    await setupEvent();
+    await db.admin("set role anon");
+    try {
+      await expect(db.admin("select * from public.events")).rejects.toThrow(DENIED);
+    } finally {
+      await db.admin("reset role");
+    }
+  });
+});
+
+describe("expenses", () => {
+  it("a user cannot edit or delete an expense someone else entered", async () => {
+    const s = await setupEvent();
+    const expenseId = await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit]);
+
+    const updated = await db.as(
+      s.bob,
+      "update public.expenses set amount = 1 where id = $1 returning id",
+      [expenseId],
+    );
+    const deleted = await db.as(s.bob, "delete from public.expenses where id = $1 returning id", [
+      expenseId,
+    ]);
+    const participantsChanged = await db.as(
+      s.bob,
+      "delete from public.expense_participants where expense_id = $1 returning unit_id",
+      [expenseId],
+    );
+
+    expect(updated).toHaveLength(0);
+    expect(deleted).toHaveLength(0);
+    expect(participantsChanged).toHaveLength(0);
+    const [{ amount }] = await db.admin<{ amount: number }>(
+      "select amount from public.expenses where id = $1",
+      [expenseId],
+    );
+    expect(amount).toBe(10_000);
+  });
+
+  it("the user who entered an expense can edit and delete it", async () => {
+    const s = await setupEvent();
+    const expenseId = await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit]);
+
+    const updated = await db.as(
+      s.alice,
+      "update public.expenses set amount = 12000 where id = $1 returning amount",
+      [expenseId],
+    );
+    expect(updated).toEqual([{ amount: 12000 }]);
+    const deleted = await db.as(
+      s.alice,
+      "delete from public.expenses where id = $1 returning id",
+      [expenseId],
+    );
+    expect(deleted).toHaveLength(1);
+  });
+
+  it("an organizer can edit and delete any expense", async () => {
+    const s = await setupEvent();
+    const expenseId = await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit]);
+
+    const updated = await db.as(
+      s.organizer,
+      "update public.expenses set description = 'תוקן' where id = $1 returning id",
+      [expenseId],
+    );
+    expect(updated).toHaveLength(1);
+    const deleted = await db.as(
+      s.organizer,
+      "delete from public.expenses where id = $1 returning id",
+      [expenseId],
+    );
+    expect(deleted).toHaveLength(1);
+  });
+
+  it("an expense can be entered on behalf of another unit, but not as another user", async () => {
+    const s = await setupEvent();
+    const onBehalf = await addExpense(s.alice, s.eventId, s.bobUnit, 3_000, [s.bobUnit]);
+    expect(onBehalf).toBeTruthy();
+
+    await expect(
+      db.as(
+        s.alice,
+        "insert into public.expenses (event_id, amount, paid_by_unit_id, created_by) values ($1, 100, $2, $3)",
+        [s.eventId, s.aliceUnit, s.bob],
+      ),
+    ).rejects.toThrow(DENIED);
+  });
+
+  it("the author of an expense cannot be changed", async () => {
+    const s = await setupEvent();
+    const expenseId = await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit]);
+    await expect(
+      db.as(s.alice, "update public.expenses set created_by = $1 where id = $2", [
+        s.bob,
+        expenseId,
+      ]),
+    ).rejects.toThrow(DENIED);
+  });
+
+  it("an outsider cannot add an expense to the event", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(
+        s.outsider,
+        "insert into public.expenses (event_id, amount, paid_by_unit_id) values ($1, 100, $2)",
+        [s.eventId, s.aliceUnit],
+      ),
+    ).rejects.toThrow(DENIED);
+  });
+
+  it("an expense cannot be paid by a unit from another event", async () => {
+    const s = await setupEvent();
+    const other = await setupEvent();
+    await expect(
+      db.as(
+        s.alice,
+        "insert into public.expenses (event_id, amount, paid_by_unit_id) values ($1, 100, $2)",
+        [s.eventId, other.aliceUnit],
+      ),
+    ).rejects.toThrow(/foreign key/);
+  });
+
+  it("in a closed event nobody can add, edit or delete expenses, not even an organizer", async () => {
+    const s = await setupEvent();
+    const expenseId = await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit]);
+    await setStatus(s, "closed");
+
+    for (const user of [s.alice, s.organizer]) {
+      await expect(
+        db.as(
+          user,
+          "insert into public.expenses (event_id, amount, paid_by_unit_id) values ($1, 100, $2)",
+          [s.eventId, s.aliceUnit],
+        ),
+      ).rejects.toThrow(DENIED);
+      const updated = await db.as(
+        user,
+        "update public.expenses set amount = 1 where id = $1 returning id",
+        [expenseId],
+      );
+      const deleted = await db.as(
+        user,
+        "delete from public.expenses where id = $1 returning id",
+        [expenseId],
+      );
+      expect(updated).toHaveLength(0);
+      expect(deleted).toHaveLength(0);
+    }
+  });
+
+  it("in a completed event nobody can add expenses", async () => {
+    const s = await setupEvent();
+    await setStatus(s, "closed");
+    await db.as(s.bob, "select public.complete_event($1)", [s.eventId]);
+    await expect(
+      db.as(
+        s.organizer,
+        "insert into public.expenses (event_id, amount, paid_by_unit_id) values ($1, 100, $2)",
+        [s.eventId, s.aliceUnit],
+      ),
+    ).rejects.toThrow(DENIED);
+  });
+
+  it("a unit that has expenses cannot be deleted", async () => {
+    const s = await setupEvent();
+    await addExpense(s.alice, s.eventId, s.organizerUnit, 10_000, [s.organizerUnit, s.bobUnit]);
+    await expect(
+      db.as(s.organizer, "delete from public.units where id = $1", [s.bobUnit]),
+    ).rejects.toThrow(/foreign key/);
+  });
+});
+
+describe("headcount", () => {
+  it("a user changes the headcount of their own unit only", async () => {
+    const s = await setupEvent();
+    const own = await db.as(
+      s.alice,
+      "update public.units set headcount = 5 where id = $1 returning headcount",
+      [s.aliceUnit],
+    );
+    const other = await db.as(
+      s.alice,
+      "update public.units set headcount = 1 where id = $1 returning headcount",
+      [s.bobUnit],
+    );
+    expect(own).toEqual([{ headcount: 5 }]);
+    expect(other).toHaveLength(0);
+  });
+
+  it("an organizer changes the headcount of any unit", async () => {
+    const s = await setupEvent();
+    const rows = await db.as(
+      s.organizer,
+      "update public.units set headcount = 2 where id = $1 returning headcount",
+      [s.bobUnit],
+    );
+    expect(rows).toEqual([{ headcount: 2 }]);
+  });
+
+  it("headcount and name are locked after closing, payment phone is not", async () => {
+    const s = await setupEvent();
+    await setStatus(s, "closed");
+    for (const user of [s.alice, s.organizer]) {
+      await expect(
+        db.as(user, "update public.units set headcount = 1 where id = $1", [s.aliceUnit]),
+      ).rejects.toThrow(/only while the event is open/);
+    }
+    const rows = await db.as(
+      s.alice,
+      "update public.units set payment_phone = '0529999999' where id = $1 returning payment_phone",
+      [s.aliceUnit],
+    );
+    expect(rows).toEqual([{ payment_phone: "0529999999" }]);
+  });
+
+  it("a per-expense headcount cannot exceed the unit headcount, and drops with it", async () => {
+    const s = await setupEvent(); // Alice's unit has 3
+    const expenseId = await addExpense(s.alice, s.eventId, s.aliceUnit, 16_000, []);
+    await expect(
+      db.as(
+        s.alice,
+        `insert into public.expense_participants (expense_id, unit_id, event_id, headcount_override)
+         values ($1, $2, $3, 4)`,
+        [expenseId, s.aliceUnit, s.eventId],
+      ),
+    ).rejects.toThrow(/exceeds the unit headcount/);
+
+    await db.as(
+      s.alice,
+      `insert into public.expense_participants (expense_id, unit_id, event_id, headcount_override)
+       values ($1, $2, $3, 3)`,
+      [expenseId, s.aliceUnit, s.eventId],
+    );
+    await db.as(s.alice, "update public.units set headcount = 2 where id = $1", [s.aliceUnit]);
+    const [{ headcount_override }] = await db.admin<{ headcount_override: number }>(
+      "select headcount_override from public.expense_participants where expense_id = $1",
+      [expenseId],
+    );
+    expect(headcount_override).toBe(2);
+  });
+});
+
+describe("organizer-only actions", () => {
+  it("a regular user cannot change the split method, close, or reopen", async () => {
+    const s = await setupEvent();
+    const changed = await db.as(
+      s.alice,
+      "update public.events set split_method = 'equalPerUnit' where id = $1 returning id",
+      [s.eventId],
+    );
+    const closed = await db.as(
+      s.alice,
+      "update public.events set status = 'closed' where id = $1 returning id",
+      [s.eventId],
+    );
+    expect(changed).toHaveLength(0);
+    expect(closed).toHaveLength(0);
+
+    await setStatus(s, "closed");
+    const reopened = await db.as(
+      s.alice,
+      "update public.events set status = 'open' where id = $1 returning id",
+      [s.eventId],
+    );
+    expect(reopened).toHaveLength(0);
+  });
+
+  it("an organizer changes the split method only while open, closes and reopens", async () => {
+    const s = await setupEvent();
+    const changed = await db.as(
+      s.organizer,
+      "update public.events set split_method = 'equalPerUnit' where id = $1 returning split_method",
+      [s.eventId],
+    );
+    expect(changed).toEqual([{ split_method: "equalPerUnit" }]);
+
+    await setStatus(s, "closed");
+    await expect(
+      db.as(s.organizer, "update public.events set split_method = 'byHeadcount' where id = $1", [
+        s.eventId,
+      ]),
+    ).rejects.toThrow(/only while the event is open/);
+
+    await setStatus(s, "open");
+    const [{ status }] = await db.admin<{ status: string }>(
+      "select status from public.events where id = $1",
+      [s.eventId],
+    );
+    expect(status).toBe("open");
+  });
+
+  it("only an organizer appoints organizers, and only from the participants", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.alice, "insert into public.event_organizers (event_id, user_id) values ($1, $2)", [
+        s.eventId,
+        s.alice,
+      ]),
+    ).rejects.toThrow(DENIED);
+    await expect(
+      db.as(
+        s.organizer,
+        "insert into public.event_organizers (event_id, user_id) values ($1, $2)",
+        [s.eventId, s.outsider],
+      ),
+    ).rejects.toThrow(DENIED);
+
+    await db.as(s.organizer, "insert into public.event_organizers (event_id, user_id) values ($1, $2)", [
+      s.eventId,
+      s.alice,
+    ]);
+    const asOrganizer = await db.as(
+      s.alice,
+      "update public.events set status = 'closed' where id = $1 returning id",
+      [s.eventId],
+    );
+    expect(asOrganizer).toHaveLength(1);
+  });
+
+  it("the role can be handed over, but the last organizer cannot leave", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.organizer, "delete from public.event_organizers where event_id = $1 and user_id = $2", [
+        s.eventId,
+        s.organizer,
+      ]),
+    ).rejects.toThrow(/at least one organizer/);
+
+    await db.as(s.organizer, "insert into public.event_organizers (event_id, user_id) values ($1, $2)", [
+      s.eventId,
+      s.bob,
+    ]);
+    const removed = await db.as(
+      s.organizer,
+      "delete from public.event_organizers where event_id = $1 and user_id = $2 returning user_id",
+      [s.eventId, s.organizer],
+    );
+    expect(removed).toHaveLength(1);
+  });
+
+  it("only an organizer adds or deletes units directly", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.alice, "insert into public.units (event_id, name, headcount) values ($1, 'חדשה', 2)", [
+        s.eventId,
+      ]),
+    ).rejects.toThrow(DENIED);
+    const added = await db.as<{ id: string }>(
+      s.organizer,
+      "insert into public.units (event_id, name, headcount) values ($1, 'חדשה', 2) returning id",
+      [s.eventId],
+    );
+    expect(added).toHaveLength(1);
+    const deletedByUser = await db.as(
+      s.alice,
+      "delete from public.units where id = $1 returning id",
+      [added[0].id],
+    );
+    expect(deletedByUser).toHaveLength(0);
+  });
+});
+
+describe("invite link", () => {
+  it("with the right token, an outsider sees only the event name and units", async () => {
+    const s = await setupEvent();
+    const [{ invite }] = await db.as<{ invite: Record<string, unknown> }>(
+      s.outsider,
+      "select public.get_invite($1) as invite",
+      [s.token],
+    );
+    expect(invite.name).toBe("סופ\"ש בצפון");
+    expect(invite.status).toBe("open");
+    expect(invite.my_unit_id).toBeNull();
+    expect(invite.units).toHaveLength(3);
+    expect(Object.keys(invite).sort()).toEqual(["event_id", "my_unit_id", "name", "status", "units"]);
+  });
+
+  it("a wrong token shows nothing", async () => {
+    const s = await setupEvent();
+    const [{ invite }] = await db.as(s.outsider, "select public.get_invite($1) as invite", [
+      crypto.randomUUID(),
+    ]);
+    expect(invite).toBeNull();
+  });
+
+  it("\"this is me\" joins an existing unit, after which the event is visible", async () => {
+    const s = await setupEvent();
+    await db.as(s.outsider, "select public.join_unit($1, $2)", [s.token, s.bobUnit]);
+    const events = await db.as(s.outsider, "select id from public.events where id = $1", [
+      s.eventId,
+    ]);
+    expect(events).toHaveLength(1);
+    await expect(
+      db.as(s.outsider, "select public.join_unit($1, $2)", [s.token, s.aliceUnit]),
+    ).rejects.toThrow(/another unit/);
+  });
+
+  it("\"this is me\" works in a closed event, \"add\" does not", async () => {
+    const s = await setupEvent();
+    await setStatus(s, "closed");
+    await db.as(s.outsider, "select public.join_unit($1, $2)", [s.token, s.bobUnit]);
+
+    const late = await db.createUser("מאחר");
+    await expect(
+      db.as(late, "select public.add_unit_via_invite($1, 'משפחה חדשה', 2)", [s.token]),
+    ).rejects.toThrow(/only while the event is open/);
+  });
+
+  it("the first member's phone becomes the unit's payment phone", async () => {
+    const s = await setupEvent();
+    const [row] = await db.admin<{ payment_phone: string; phone: string }>(
+      `select u.payment_phone, p.phone from public.units u, public.profiles p
+       where u.id = $1 and p.id = $2`,
+      [s.aliceUnit, s.alice],
+    );
+    expect(row.payment_phone).toBe(row.phone);
+  });
+
+  it("joining a unit is not possible without the invite functions", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.outsider, "insert into public.unit_members (unit_id, event_id, user_id) values ($1, $2, $3)", [
+        s.bobUnit,
+        s.eventId,
+        s.outsider,
+      ]),
+    ).rejects.toThrow(DENIED);
+  });
+
+  it("only an organizer replaces the link, and the old one stops working", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.alice, "select public.rotate_invite_token($1)", [s.eventId]),
+    ).rejects.toThrow(/only organizers/);
+
+    await db.as(s.organizer, "select public.rotate_invite_token($1)", [s.eventId]);
+    const [{ invite }] = await db.as(s.outsider, "select public.get_invite($1) as invite", [s.token]);
+    expect(invite).toBeNull();
+  });
+});
+
+describe("transfers (\"I paid\")", () => {
+  async function closedWithTransferInput(): Promise<Scenario> {
+    const s = await setupEvent();
+    await setStatus(s, "closed");
+    return s;
+  }
+
+  const MARK = `insert into public.transfers (event_id, from_unit_id, to_unit_id, amount)
+                values ($1, $2, $3, 5000) returning id`;
+
+  it("cannot be marked while the event is open", async () => {
+    const s = await setupEvent();
+    await expect(db.as(s.alice, MARK, [s.eventId, s.aliceUnit, s.bobUnit])).rejects.toThrow(DENIED);
+  });
+
+  it("a member of the paying unit marks; a member of another unit cannot", async () => {
+    const s = await closedWithTransferInput();
+    const marked = await db.as(s.alice, MARK, [s.eventId, s.aliceUnit, s.bobUnit]);
+    expect(marked).toHaveLength(1);
+    await expect(db.as(s.bob, MARK, [s.eventId, s.aliceUnit, s.organizerUnit])).rejects.toThrow(
+      DENIED,
+    );
+  });
+
+  it("an organizer marks any transfer", async () => {
+    const s = await closedWithTransferInput();
+    const marked = await db.as(s.organizer, MARK, [s.eventId, s.bobUnit, s.aliceUnit]);
+    expect(marked).toHaveLength(1);
+  });
+
+  it("only the one who marked, or an organizer, can unmark", async () => {
+    const s = await closedWithTransferInput();
+    const [{ id }] = await db.as<{ id: string }>(s.alice, MARK, [s.eventId, s.aliceUnit, s.bobUnit]);
+    const byBob = await db.as(s.bob, "delete from public.transfers where id = $1 returning id", [id]);
+    expect(byBob).toHaveLength(0);
+    const byOrganizer = await db.as(
+      s.organizer,
+      "delete from public.transfers where id = $1 returning id",
+      [id],
+    );
+    expect(byOrganizer).toHaveLength(1);
+  });
+
+  it("any participant completes a closed event; an outsider cannot", async () => {
+    const s = await closedWithTransferInput();
+    await expect(
+      db.as(s.outsider, "select public.complete_event($1)", [s.eventId]),
+    ).rejects.toThrow(/not a participant/);
+    await db.as(s.bob, "select public.complete_event($1)", [s.eventId]);
+    const [{ status }] = await db.admin<{ status: string }>(
+      "select status from public.events where id = $1",
+      [s.eventId],
+    );
+    expect(status).toBe("completed");
+
+    // Reopening from "completed" is for organizers only.
+    const reopenedByBob = await db.as(
+      s.bob,
+      "update public.events set status = 'open' where id = $1 returning id",
+      [s.eventId],
+    );
+    expect(reopenedByBob).toHaveLength(0);
+    await setStatus(s, "open");
+  });
+
+  it("an open event cannot be completed", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.organizer, "select public.complete_event($1)", [s.eventId]),
+    ).rejects.toThrow(/only a closed event/);
+  });
+});
+
+describe("manual check script (supabase/tests/rls_check.sql)", () => {
+  it("passes every check and leaves no test data behind", async () => {
+    const sql = readFileSync(path.resolve(process.cwd(), "supabase", "tests", "rls_check.sql"), "utf8");
+    const results = await db.script<{ "בדיקה": string; "תוצאה": string }>(sql);
+
+    expect(results.length).toBeGreaterThanOrEqual(20);
+    expect(results.filter((row) => row["תוצאה"] !== "עבר")).toEqual([]);
+    const leftovers = await db.admin(
+      "select id from auth.users where id = 'a0000000-0000-4000-8000-000000000001'",
+    );
+    expect(leftovers).toHaveLength(0);
+  });
+});
+
+describe("receipt photos", () => {
+  it("only participants see the event's receipts and can upload while open", async () => {
+    const s = await setupEvent();
+    const path = `${s.eventId}/receipt.jpg`;
+    await db.as(s.alice, "insert into storage.objects (bucket_id, name) values ('receipts', $1)", [path]);
+
+    const byBob = await db.as(s.bob, "select name from storage.objects where name = $1", [path]);
+    const byOutsider = await db.as(s.outsider, "select name from storage.objects where name = $1", [
+      path,
+    ]);
+    expect(byBob).toHaveLength(1);
+    expect(byOutsider).toHaveLength(0);
+
+    await expect(
+      db.as(s.outsider, "insert into storage.objects (bucket_id, name) values ('receipts', $1)", [
+        `${s.eventId}/fake.jpg`,
+      ]),
+    ).rejects.toThrow(DENIED);
+
+    await setStatus(s, "closed");
+    await expect(
+      db.as(s.alice, "insert into storage.objects (bucket_id, name) values ('receipts', $1)", [
+        `${s.eventId}/late.jpg`,
+      ]),
+    ).rejects.toThrow(DENIED);
+  });
+
+  it("only the uploader or an organizer deletes a receipt", async () => {
+    const s = await setupEvent();
+    const path = `${s.eventId}/receipt.jpg`;
+    await db.as(s.alice, "insert into storage.objects (bucket_id, name) values ('receipts', $1)", [path]);
+    const byBob = await db.as(s.bob, "delete from storage.objects where name = $1 returning name", [path]);
+    expect(byBob).toHaveLength(0);
+    const byOrganizer = await db.as(
+      s.organizer,
+      "delete from storage.objects where name = $1 returning name",
+      [path],
+    );
+    expect(byOrganizer).toHaveLength(1);
+  });
+
+  it("the receipts bucket is private", async () => {
+    const [{ public: isPublic }] = await db.admin<{ public: boolean }>(
+      "select public from storage.buckets where id = 'receipts'",
+    );
+    expect(isPublic).toBe(false);
+  });
+});
