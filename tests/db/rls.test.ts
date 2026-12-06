@@ -225,6 +225,30 @@ describe("expenses", () => {
     expect(deleted).toHaveLength(1);
   });
 
+  it("the expense day defaults to today in Israel, and only the author or an organizer changes it", async () => {
+    const s = await setupEvent();
+    const expenseId = await addExpense(s.alice, s.eventId, s.aliceUnit, 10_000, [s.aliceUnit]);
+    const [{ expense_date, today }] = await db.admin<{ expense_date: string; today: string }>(
+      `select expense_date::text, ((now() at time zone 'Asia/Jerusalem')::date)::text as today
+       from public.expenses where id = $1`,
+      [expenseId],
+    );
+    expect(expense_date).toBe(today);
+
+    const byBob = await db.as(
+      s.bob,
+      "update public.expenses set expense_date = '2026-12-04' where id = $1 returning id",
+      [expenseId],
+    );
+    expect(byBob).toHaveLength(0);
+    const byAlice = await db.as<{ expense_date: string }>(
+      s.alice,
+      "update public.expenses set expense_date = '2026-12-04' where id = $1 returning expense_date::text",
+      [expenseId],
+    );
+    expect(byAlice).toEqual([{ expense_date: "2026-12-04" }]);
+  });
+
   it("an expense can be entered on behalf of another unit, but not as another user", async () => {
     const s = await setupEvent();
     const onBehalf = await addExpense(s.alice, s.eventId, s.bobUnit, 3_000, [s.bobUnit]);
