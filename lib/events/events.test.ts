@@ -3,7 +3,7 @@ import { dbErrorMessage } from "./errors";
 import { inviteMessage, inviteUrl, parseInviteInput, unitHasRoom, whatsappShareUrl } from "./invite";
 import { partitionEvents } from "./list";
 import { eventMessages } from "./messages";
-import { eventPermissions, unitPermissions } from "./permissions";
+import { eventPermissions, transferPermissions, unitPermissions } from "./permissions";
 import { formatPhone, totalHeadcount } from "./units";
 import { buildUnitPatch } from "./unit-patch";
 import type { EventListItem } from "./types";
@@ -192,9 +192,33 @@ describe("permissions", () => {
       changeSplitMethod: true,
       manageOrganizers: true,
       rotateInvite: true,
+      close: true,
+      reopen: false,
     });
     expect(eventPermissions({ isOrganizer: true, status: "closed" }).changeSplitMethod).toBe(false);
     expect(eventPermissions({ isOrganizer: false, status: "open" }).rotateInvite).toBe(false);
+  });
+
+  it("only organizers close an open event and reopen a closed or completed one", () => {
+    expect(eventPermissions({ isOrganizer: false, status: "open" }).close).toBe(false);
+    expect(eventPermissions({ isOrganizer: true, status: "closed" }).close).toBe(false);
+    expect(eventPermissions({ isOrganizer: true, status: "closed" }).reopen).toBe(true);
+    expect(eventPermissions({ isOrganizer: true, status: "completed" }).reopen).toBe(true);
+    expect(eventPermissions({ isOrganizer: false, status: "completed" }).reopen).toBe(false);
+  });
+
+  it("transfers: the paying unit or an organizer marks and unmarks; reminders for organizers", () => {
+    const t = { from: "u1" };
+    const payer = { isOrganizer: false, myUnitId: "u1", status: "closed" as const };
+    const other = { isOrganizer: false, myUnitId: "u2", status: "closed" as const };
+    const organizer = { isOrganizer: true, myUnitId: null, status: "closed" as const };
+    expect(transferPermissions(payer, t)).toEqual({ mark: true, unmark: true, remind: false });
+    expect(transferPermissions(other, t)).toEqual({ mark: false, unmark: false, remind: false });
+    expect(transferPermissions({ isOrganizer: false, myUnitId: null, status: "closed" }, t).mark).toBe(false);
+    expect(transferPermissions(organizer, t)).toEqual({ mark: true, unmark: true, remind: true });
+    // Completed: nothing to mark, but a mistaken mark can still be cancelled.
+    expect(transferPermissions({ ...payer, status: "completed" }, t)).toEqual({ mark: false, unmark: true, remind: false });
+    expect(transferPermissions({ ...organizer, status: "open" }, t)).toEqual({ mark: false, unmark: false, remind: false });
   });
 });
 

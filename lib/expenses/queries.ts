@@ -1,12 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { ExpenseRow, ParticipantRow, TransferRow } from "./types";
+import type { ExpenseRow, MarkedTransferRow, ParticipantRow } from "./types";
 
 const EXPENSE_COLUMNS = "id, amount, paid_by_unit_id, description, expense_date, receipt_path, created_by, created_at";
 
 export interface EventExpenses {
   expenses: ExpenseRow[];
   participants: ParticipantRow[];
-  transfers: TransferRow[];
+  transfers: MarkedTransferRow[];
 }
 
 /** All expenses of the event, their participants, and marked transfers (read as the user, through RLS). */
@@ -14,12 +14,16 @@ export async function getEventExpenses(supabase: SupabaseClient, eventId: string
   const [{ data: expenses }, { data: participants }, { data: transfers }] = await Promise.all([
     supabase.from("expenses").select(EXPENSE_COLUMNS).eq("event_id", eventId),
     supabase.from("expense_participants").select("expense_id, unit_id, headcount_override").eq("event_id", eventId),
-    supabase.from("transfers").select("from_unit_id, to_unit_id, amount").eq("event_id", eventId),
+    supabase
+      .from("transfers")
+      .select("id, from_unit_id, to_unit_id, amount, created_by, created_at")
+      .eq("event_id", eventId)
+      .order("created_at"),
   ]);
   return {
     expenses: (expenses ?? []) as ExpenseRow[],
     participants: (participants ?? []) as ParticipantRow[],
-    transfers: (transfers ?? []) as TransferRow[],
+    transfers: (transfers ?? []) as MarkedTransferRow[],
   };
 }
 

@@ -3,7 +3,7 @@ import { eventBalances } from "@/lib/expenses/to-calc";
 import type { EventListItem, EventStatus, SplitMethod } from "./types";
 
 // Never "select *" on events: the invite_token column is not readable (see stage 5 migration).
-const EVENT_COLUMNS = "id, name, split_method, status, created_at";
+const EVENT_COLUMNS = "id, name, split_method, status, created_at, closed_at, settlement_version";
 
 export interface EventUnit {
   id: string;
@@ -12,7 +12,7 @@ export interface EventUnit {
   paymentPhone: string | null;
   /** Paid for or takes part in an expense: cannot be deleted. */
   hasExpenses: boolean;
-  members: { userId: string; name: string }[];
+  members: { userId: string; name: string; phone: string | null }[];
 }
 
 export interface EventDetails {
@@ -20,6 +20,10 @@ export interface EventDetails {
   name: string;
   status: EventStatus;
   splitMethod: SplitMethod;
+  /** When the event was last closed (null if never). Marks since then are this round's "paid" list. */
+  closedAt: string | null;
+  /** Goes up on every mark, unmark and status change (see the stage 7 migration). */
+  settlementVersion: number;
   units: EventUnit[];
   organizers: { userId: string; name: string }[];
   myUserId: string;
@@ -121,9 +125,10 @@ export async function getEventDetails(
 
   const userIds = [...new Set([...(members ?? []).map((m) => m.user_id), ...(organizers ?? []).map((o) => o.user_id)])];
   const { data: profiles } = userIds.length
-    ? await supabase.from("profiles").select("id, display_name").in("id", userIds)
+    ? await supabase.from("profiles").select("id, display_name, phone").in("id", userIds)
     : { data: [] };
   const nameOf = new Map((profiles ?? []).map((p) => [p.id, p.display_name as string]));
+  const phoneOf = new Map((profiles ?? []).map((p) => [p.id, p.phone as string]));
 
   const myMembership = (members ?? []).find((m) => m.user_id === userId);
   return {
@@ -131,6 +136,8 @@ export async function getEventDetails(
     name: event.name,
     status: event.status as EventStatus,
     splitMethod: event.split_method as SplitMethod,
+    closedAt: (event.closed_at as string | null) ?? null,
+    settlementVersion: (event.settlement_version as number) ?? 0,
     units: (units ?? []).map((u) => ({
       id: u.id,
       name: u.name,
@@ -139,7 +146,7 @@ export async function getEventDetails(
       hasExpenses: withExpenses.has(u.id),
       members: (members ?? [])
         .filter((m) => m.unit_id === u.id)
-        .map((m) => ({ userId: m.user_id, name: nameOf.get(m.user_id) ?? "" })),
+        .map((m) => ({ userId: m.user_id, name: nameOf.get(m.user_id) ?? "", phone: phoneOf.get(m.user_id) ?? null })),
     })),
     organizers: (organizers ?? []).map((o) => ({ userId: o.user_id, name: nameOf.get(o.user_id) ?? "" })),
     myUserId: userId,

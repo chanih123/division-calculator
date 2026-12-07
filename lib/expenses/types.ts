@@ -30,3 +30,10 @@ export interface TransferRow {
   to_unit_id: string;
   amount: number;
 }
+
+/** A marked transfer with the columns the settlement report needs. */
+export interface MarkedTransferRow extends TransferRow {
+  id: string;
+  created_by: string;
+  created_at: string;
+}

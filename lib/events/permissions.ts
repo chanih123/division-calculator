@@ -30,5 +30,24 @@ export function eventPermissions(actor: { isOrganizer: boolean; status: EventSta
     changeSplitMethod: open && actor.isOrganizer,
     manageOrganizers: actor.isOrganizer,
     rotateInvite: actor.isOrganizer,
+    close: open && actor.isOrganizer,
+    reopen: !open && actor.isOrganizer,
+  };
+}
+
+/**
+ * What the signed-in user may do with one transfer in the settlement report.
+ * Mirrors mark_transfer() / unmark_transfer() in the database: a member of the
+ * paying unit, or an organizer. Reminders are for organizers only.
+ */
+export function transferPermissions(
+  actor: { isOrganizer: boolean; myUnitId: string | null; status: EventStatus },
+  transfer: { from: string },
+) {
+  const payerOrOrganizer = actor.isOrganizer || (actor.myUnitId !== null && actor.myUnitId === transfer.from);
+  return {
+    mark: actor.status === "closed" && payerOrOrganizer,
+    unmark: actor.status !== "open" && payerOrOrganizer,
+    remind: actor.status === "closed" && actor.isOrganizer,
   };
 }

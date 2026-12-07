@@ -757,47 +757,158 @@ describe("stage 5: units and invite link", () => {
   });
 });
 
-describe("transfers (\"I paid\")", () => {
+describe("transfers (\"I paid\", stage 7)", () => {
   async function closedWithTransferInput(): Promise<Scenario> {
     const s = await setupEvent();
     await setStatus(s, "closed");
     return s;
   }
 
-  const MARK = `insert into public.transfers (event_id, from_unit_id, to_unit_id, amount)
-                values ($1, $2, $3, 5000) returning id`;
+  async function version(s: Scenario): Promise<number> {
+    const [{ settlement_version }] = await db.admin<{ settlement_version: number }>(
+      "select settlement_version from public.events where id = $1",
+      [s.eventId],
+    );
+    return settlement_version;
+  }
+
+  async function status(s: Scenario): Promise<string> {
+    const [row] = await db.admin<{ status: string }>("select status from public.events where id = $1", [s.eventId]);
+    return row.status;
+  }
+
+  /** Marks through mark_transfer() with the event's current version. Returns the transfer id. */
+  async function mark(userId: string, s: Scenario, from: string, to: string, amount = 5000): Promise<string> {
+    const v = await version(s);
+    const [{ id }] = await db.as<{ id: string }>(
+      userId,
+      "select public.mark_transfer($1, $2, $3, $4, $5) as id",
+      [s.eventId, from, to, amount, v],
+    );
+    return id;
+  }
+
+  const UNMARK = "select public.unmark_transfer($1)";
 
   it("cannot be marked while the event is open", async () => {
     const s = await setupEvent();
-    await expect(db.as(s.alice, MARK, [s.eventId, s.aliceUnit, s.bobUnit])).rejects.toThrow(DENIED);
+    await expect(mark(s.alice, s, s.aliceUnit, s.bobUnit)).rejects.toThrow(/only while the event is closed/);
+  });
+
+  it("closing stamps closed_at and bumps the version", async () => {
+    const s = await setupEvent();
+    const before = await version(s);
+    await setStatus(s, "closed");
+    const [row] = await db.as<{ closed_at: string | null; settlement_version: number }>(
+      s.bob,
+      "select closed_at, settlement_version from public.events where id = $1",
+      [s.eventId],
+    );
+    expect(row.closed_at).not.toBeNull();
+    expect(row.settlement_version).toBe(before + 1);
   });
 
   it("a member of the paying unit marks; a member of another unit cannot", async () => {
     const s = await closedWithTransferInput();
-    const marked = await db.as(s.alice, MARK, [s.eventId, s.aliceUnit, s.bobUnit]);
-    expect(marked).toHaveLength(1);
-    await expect(db.as(s.bob, MARK, [s.eventId, s.aliceUnit, s.organizerUnit])).rejects.toThrow(
-      DENIED,
-    );
-  });
-
-  it("an organizer marks any transfer", async () => {
-    const s = await closedWithTransferInput();
-    const marked = await db.as(s.organizer, MARK, [s.eventId, s.bobUnit, s.aliceUnit]);
-    expect(marked).toHaveLength(1);
-  });
-
-  it("only the one who marked, or an organizer, can unmark", async () => {
-    const s = await closedWithTransferInput();
-    const [{ id }] = await db.as<{ id: string }>(s.alice, MARK, [s.eventId, s.aliceUnit, s.bobUnit]);
-    const byBob = await db.as(s.bob, "delete from public.transfers where id = $1 returning id", [id]);
-    expect(byBob).toHaveLength(0);
-    const byOrganizer = await db.as(
-      s.organizer,
-      "delete from public.transfers where id = $1 returning id",
+    const id = await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    const [row] = await db.admin<{ amount: number; created_by: string }>(
+      "select amount, created_by from public.transfers where id = $1",
       [id],
     );
-    expect(byOrganizer).toHaveLength(1);
+    expect(row).toEqual({ amount: 5000, created_by: s.alice });
+    await expect(mark(s.bob, s, s.aliceUnit, s.organizerUnit)).rejects.toThrow(/paying unit or an organizer/);
+  });
+
+  it("an organizer marks any transfer; an outsider cannot", async () => {
+    const s = await closedWithTransferInput();
+    await mark(s.organizer, s, s.bobUnit, s.aliceUnit);
+    await expect(mark(s.outsider, s, s.bobUnit, s.aliceUnit)).rejects.toThrow(/not a participant/);
+  });
+
+  it("a mark calculated on an old version is rejected (no double marking)", async () => {
+    const s = await closedWithTransferInput();
+    const stale = await version(s);
+    await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await expect(
+      db.as(s.organizer, "select public.mark_transfer($1, $2, $3, 5000, $4)", [s.eventId, s.aliceUnit, s.bobUnit, stale]),
+    ).rejects.toThrow(/settlement changed/);
+    const rows = await db.admin("select id from public.transfers where event_id = $1", [s.eventId]);
+    expect(rows).toHaveLength(1);
+  });
+
+  it("a unit from another event cannot be used", async () => {
+    const s = await closedWithTransferInput();
+    const other = await setupEvent();
+    await expect(mark(s.organizer, s, s.aliceUnit, other.bobUnit)).rejects.toThrow(/not part of this event/);
+  });
+
+  it("transfers cannot be inserted or deleted directly", async () => {
+    const s = await closedWithTransferInput();
+    await expect(
+      db.as(
+        s.alice,
+        "insert into public.transfers (event_id, from_unit_id, to_unit_id, amount) values ($1, $2, $3, 5000)",
+        [s.eventId, s.aliceUnit, s.bobUnit],
+      ),
+    ).rejects.toThrow(DENIED);
+    const id = await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await expect(db.as(s.organizer, "delete from public.transfers where id = $1", [id])).rejects.toThrow(DENIED);
+  });
+
+  it("anyone who may mark may unmark: another member of the paying unit, or an organizer", async () => {
+    const s = await closedWithTransferInput();
+    const partner = await db.createUser("בן זוג של אליס");
+    await db.as(partner, "select public.join_unit($1, $2)", [s.token, s.aliceUnit]);
+
+    const id = await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await expect(db.as(s.bob, UNMARK, [id])).rejects.toThrow(/paying unit or an organizer/);
+    await expect(db.as(s.outsider, UNMARK, [id])).rejects.toThrow(/not found/);
+
+    const before = await version(s);
+    await db.as(partner, UNMARK, [id]);
+    expect(await db.admin("select id from public.transfers where id = $1", [id])).toHaveLength(0);
+    expect(await version(s)).toBe(before + 1);
+
+    const again = await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await db.as(s.organizer, UNMARK, [again]);
+    expect(await db.admin("select id from public.transfers where id = $1", [again])).toHaveLength(0);
+  });
+
+  it("unmarking in a completed event moves it back to closed", async () => {
+    const s = await closedWithTransferInput();
+    const id = await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await db.as(s.alice, "select public.complete_event($1, $2)", [s.eventId, await version(s)]);
+    expect(await status(s)).toBe("completed");
+    await db.as(s.alice, UNMARK, [id]);
+    expect(await status(s)).toBe("closed");
+  });
+
+  it("a mark from an earlier round cannot be unmarked, and nothing can be unmarked while open", async () => {
+    const s = await closedWithTransferInput();
+    const id = await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await setStatus(s, "open");
+    await expect(db.as(s.organizer, UNMARK, [id])).rejects.toThrow(/only while the event is closed/);
+    // A moment later: the new closing time is after the mark.
+    await db.admin("update public.transfers set created_at = now() - interval '1 minute' where id = $1", [id]);
+    await setStatus(s, "closed");
+    await expect(db.as(s.organizer, UNMARK, [id])).rejects.toThrow(/earlier round/);
+  });
+
+  it("deleting a whole event with marked transfers still works", async () => {
+    const s = await closedWithTransferInput();
+    await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await db.admin("delete from public.events where id = $1", [s.eventId]);
+    expect(await db.admin("select id from public.transfers where event_id = $1", [s.eventId])).toHaveLength(0);
+  });
+
+  it("complete_event with an old version is rejected", async () => {
+    const s = await closedWithTransferInput();
+    const stale = await version(s);
+    await mark(s.alice, s, s.aliceUnit, s.bobUnit);
+    await expect(
+      db.as(s.alice, "select public.complete_event($1, $2)", [s.eventId, stale]),
+    ).rejects.toThrow(/settlement changed/);
+    expect(await status(s)).toBe("closed");
   });
 
   it("any participant completes a closed event; an outsider cannot", async () => {

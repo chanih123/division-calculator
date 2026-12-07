@@ -2,13 +2,17 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
+import { ConfirmButton } from "@/components/ui/action-form";
 import { BackLink } from "@/components/ui/page-header";
 import { splitMethodLabels } from "@/lib/events/messages";
+import { eventPermissions } from "@/lib/events/permissions";
 import { getEventDetails } from "@/lib/events/queries";
 import { getEventExpenses } from "@/lib/expenses/queries";
 import { eventBalances } from "@/lib/expenses/to-calc";
 import { totalHeadcount } from "@/lib/events/units";
+import { settlementMessages } from "@/lib/settlement/messages";
 import { createClient } from "@/lib/supabase/server";
+import { closeEvent } from "../report-actions";
 import { BalanceCard } from "./balance-card";
 import { BalancesTab } from "./balances-tab";
 import { ExpensesTab } from "./expenses-tab";
@@ -66,6 +70,7 @@ async function EventScreen({
     splitMethod: event.splitMethod,
   });
   const total = data.expenses.reduce((sum, e) => sum + e.amount, 0);
+  const perms = eventPermissions({ isOrganizer: event.isOrganizer, status: event.status });
 
   return (
     <main className="mx-auto flex w-full max-w-[640px] flex-1 flex-col gap-4 px-5 py-6">
@@ -83,6 +88,15 @@ async function EventScreen({
       </header>
 
       <BalanceCard event={event} balances={balances} total={total} />
+
+      {event.status !== "open" && (
+        <Link
+          href={`/event/${event.id}/report`}
+          className="flex h-[54px] items-center justify-center rounded-2xl bg-primary text-base font-bold text-on-primary"
+        >
+          לדוח ההתחשבנות
+        </Link>
+      )}
 
       <nav aria-label="לשוניות האירוע" className="grid grid-cols-3 gap-1 rounded-2xl bg-tint p-1">
         {TABS.map((t) => (
@@ -102,6 +116,18 @@ async function EventScreen({
       {tab === "units" && <UnitsTab event={event} />}
       {tab === "expenses" && <ExpensesTab event={event} data={data} />}
       {tab === "balances" && <BalancesTab event={event} balances={balances} />}
+
+      {perms.close && (
+        <div className="mt-auto pt-4">
+          <ConfirmButton
+            action={closeEvent}
+            hidden={{ eventId: event.id }}
+            label="סגירת האירוע והפקת דוח"
+            message={settlementMessages.closeConfirm}
+            confirmText="סגירה"
+          />
+        </div>
+      )}
     </main>
   );
 }

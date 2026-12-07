@@ -2,7 +2,7 @@
 -- How to run: Supabase dashboard -> SQL Editor -> paste this whole file -> Run.
 -- Every row in the result should say "עבר".
 --
--- The script creates 4 test users (phones 0000000001-0000000004) and one test event,
+-- The script creates 5 test users (phones 0000000001-0000000005) and one test event,
 -- runs every check as those users (through Row Level Security), and deletes all
 -- the test data at the end. Running it again is safe.
 -- Receipt photos are not checked here (Supabase blocks writing directly to
@@ -15,7 +15,8 @@ select set_config('request.jwt.claims', '', false);
 delete from public.events where id = 'e0000000-0000-4000-8000-000000000001';
 delete from auth.users where id in (
   'a0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000002',
-  'a0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000004'
+  'a0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000004',
+  'a0000000-0000-4000-8000-000000000005'
 );
 
 drop table if exists rls_results;
@@ -402,6 +403,171 @@ do $$ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- Stage 7: "I paid", unmarking, completing (the event is closed at this point)
+-- A...05 is Alice's partner: a second user in Alice's unit. Bob was removed from
+-- his unit above; he is connected again, as a member of another unit.
+-- ---------------------------------------------------------------------------
+reset role;
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('a0000000-0000-4000-8000-000000000005', 'rls-test-5@example.invalid', '{"display_name":"בדיקה בן זוג","phone":"0000000005"}');
+insert into public.unit_members (unit_id, event_id, user_id) values
+  ('b0000000-0000-4000-8000-000000000002', 'e0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000005'),
+  ('b0000000-0000-4000-8000-000000000003', 'e0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000003');
+set role authenticated;
+
+-- As Alice
+select set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000002","role":"authenticated"}', false);
+
+insert into rls_results (test, passed)
+select 'סגירה שומרת את זמן הסגירה',
+  exists (select 1 from public.events where id = 'e0000000-0000-4000-8000-000000000001' and closed_at is not null);
+
+do $$ begin
+  begin
+    insert into public.transfers (event_id, from_unit_id, to_unit_id, amount)
+    values ('e0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002', 'b0000000-0000-4000-8000-000000000001', 1000);
+    insert into rls_results (test, passed) values ('אי אפשר להוסיף העברה ישירות לטבלה, רק דרך mark_transfer', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('אי אפשר להוסיף העברה ישירות לטבלה, רק דרך mark_transfer', true);
+  end;
+end $$;
+
+do $$ begin
+  begin
+    perform public.mark_transfer('e0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000003',
+      'b0000000-0000-4000-8000-000000000001', 1000,
+      (select settlement_version from public.events where id = 'e0000000-0000-4000-8000-000000000001'));
+    insert into rls_results (test, passed) values ('משתמש לא מסמן "שילמתי" על העברה של יחידה אחרת', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('משתמש לא מסמן "שילמתי" על העברה של יחידה אחרת', true);
+  end;
+end $$;
+
+do $$ begin
+  begin
+    perform public.mark_transfer('e0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002',
+      'b0000000-0000-4000-8000-000000000001', 1000,
+      (select settlement_version - 1 from public.events where id = 'e0000000-0000-4000-8000-000000000001'));
+    insert into rls_results (test, passed) values ('סימון שחושב על מצב ישן נדחה (אין סימון כפול)', false);
+  exception when serialization_failure then
+    insert into rls_results (test, passed) values ('סימון שחושב על מצב ישן נדחה (אין סימון כפול)', true);
+  end;
+end $$;
+
+do $$
+declare v_before integer;
+begin
+  select settlement_version into v_before from public.events where id = 'e0000000-0000-4000-8000-000000000001';
+  perform public.mark_transfer('e0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002',
+    'b0000000-0000-4000-8000-000000000001', 1000, v_before);
+  insert into rls_results (test, passed)
+  select 'משתמש מסמן "שילמתי" על העברה של היחידה שלו, והגרסה עולה',
+    exists (select 1 from public.transfers where event_id = 'e0000000-0000-4000-8000-000000000001'
+            and from_unit_id = 'b0000000-0000-4000-8000-000000000002' and amount = 1000)
+    and (select settlement_version from public.events where id = 'e0000000-0000-4000-8000-000000000001') = v_before + 1;
+end $$;
+
+-- As Bob: cannot unmark a transfer of another unit
+select set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000003","role":"authenticated"}', false);
+
+do $$ begin
+  begin
+    perform public.unmark_transfer((select id from public.transfers
+      where event_id = 'e0000000-0000-4000-8000-000000000001' and from_unit_id = 'b0000000-0000-4000-8000-000000000002'));
+    insert into rls_results (test, passed) values ('משתמש מיחידה אחרת לא מבטל סימון', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('משתמש מיחידה אחרת לא מבטל סימון', true);
+  end;
+end $$;
+
+-- As Alice's partner: unmarks what Alice marked
+select set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000005","role":"authenticated"}', false);
+
+do $$ begin
+  perform public.unmark_transfer((select id from public.transfers
+    where event_id = 'e0000000-0000-4000-8000-000000000001' and from_unit_id = 'b0000000-0000-4000-8000-000000000002'));
+  insert into rls_results (test, passed)
+  select 'משתמש נוסף באותה יחידה מבטל סימון שעשה מישהו אחר ביחידה',
+    not exists (select 1 from public.transfers where event_id = 'e0000000-0000-4000-8000-000000000001');
+end $$;
+
+-- Mark again, complete, then unmarking moves the event back to closed
+do $$ begin
+  perform public.mark_transfer('e0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002',
+    'b0000000-0000-4000-8000-000000000001', 1000,
+    (select settlement_version from public.events where id = 'e0000000-0000-4000-8000-000000000001'));
+  perform public.complete_event('e0000000-0000-4000-8000-000000000001',
+    (select settlement_version from public.events where id = 'e0000000-0000-4000-8000-000000000001'));
+  perform public.unmark_transfer((select id from public.transfers
+    where event_id = 'e0000000-0000-4000-8000-000000000001' and from_unit_id = 'b0000000-0000-4000-8000-000000000002'));
+  insert into rls_results (test, passed)
+  select 'ביטול סימון באירוע שהושלם מחזיר אותו לסגור',
+    (select status from public.events where id = 'e0000000-0000-4000-8000-000000000001') = 'closed';
+end $$;
+
+do $$ begin
+  perform public.mark_transfer('e0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000002',
+    'b0000000-0000-4000-8000-000000000001', 1000,
+    (select settlement_version from public.events where id = 'e0000000-0000-4000-8000-000000000001'));
+end $$;
+
+-- As the organizer: reopen; nothing can be unmarked while open
+select set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000001","role":"authenticated"}', false);
+
+with changed as (
+  update public.events set status = 'open'
+  where id = 'e0000000-0000-4000-8000-000000000001' returning 1
+)
+insert into rls_results (test, passed)
+select 'מארגן פותח מחדש אירוע סגור', (select count(*) from changed) = 1;
+
+do $$ begin
+  begin
+    perform public.unmark_transfer((select id from public.transfers
+      where event_id = 'e0000000-0000-4000-8000-000000000001' and from_unit_id = 'b0000000-0000-4000-8000-000000000002'));
+    insert into rls_results (test, passed) values ('באירוע פתוח אי אפשר לבטל סימון', false);
+  exception when check_violation then
+    insert into rls_results (test, passed) values ('באירוע פתוח אי אפשר לבטל סימון', true);
+  end;
+end $$;
+
+insert into rls_results (test, passed)
+select 'פתיחה מחדש שומרת את ההעברות שסומנו',
+  exists (select 1 from public.transfers where event_id = 'e0000000-0000-4000-8000-000000000001');
+
+-- The mark was made before the next closing (this whole script may run as one
+-- transaction, so its time is moved back by hand).
+reset role;
+update public.transfers set created_at = now() - interval '1 minute'
+where event_id = 'e0000000-0000-4000-8000-000000000001';
+set role authenticated;
+
+update public.events set status = 'closed' where id = 'e0000000-0000-4000-8000-000000000001';
+
+do $$ begin
+  begin
+    perform public.unmark_transfer((select id from public.transfers
+      where event_id = 'e0000000-0000-4000-8000-000000000001' and from_unit_id = 'b0000000-0000-4000-8000-000000000002'));
+    insert into rls_results (test, passed) values ('אי אפשר לבטל סימון מסגירה קודמת', false);
+  exception when check_violation then
+    insert into rls_results (test, passed) values ('אי אפשר לבטל סימון מסגירה קודמת', true);
+  end;
+end $$;
+
+-- As Bob: completing with a stale version is rejected
+select set_config('request.jwt.claims', '{"sub":"a0000000-0000-4000-8000-000000000003","role":"authenticated"}', false);
+
+do $$ begin
+  begin
+    perform public.complete_event('e0000000-0000-4000-8000-000000000001',
+      (select settlement_version - 1 from public.events where id = 'e0000000-0000-4000-8000-000000000001'));
+    insert into rls_results (test, passed) values ('סיום אירוע על מצב ישן נדחה', false);
+  exception when serialization_failure then
+    insert into rls_results (test, passed) values ('סיום אירוע על מצב ישן נדחה', true);
+  end;
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- Not signed in
 -- ---------------------------------------------------------------------------
 select set_config('request.jwt.claims', '', false);
@@ -424,7 +590,8 @@ reset role;
 delete from public.events where id = 'e0000000-0000-4000-8000-000000000001';
 delete from auth.users where id in (
   'a0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000002',
-  'a0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000004'
+  'a0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000004',
+  'a0000000-0000-4000-8000-000000000005'
 );
 
 select test as "בדיקה", case when passed then 'עבר' else 'נכשל' end as "תוצאה"
