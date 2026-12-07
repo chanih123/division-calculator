@@ -44,7 +44,7 @@ insert into public.event_organizers (event_id, user_id) values
 insert into public.units (id, event_id, name, headcount) values
   ('b0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 'יחידת מארגנת', 4),
   ('b0000000-0000-4000-8000-000000000002', 'e0000000-0000-4000-8000-000000000001', 'יחידת אליס', 3),
-  ('b0000000-0000-4000-8000-000000000003', 'e0000000-0000-4000-8000-000000000001', 'יחידת בוב', 3);
+  ('b0000000-0000-4000-8000-000000000003', 'e0000000-0000-4000-8000-000000000001', 'יחידת בוב', 1);
 insert into public.unit_members (unit_id, event_id, user_id) values
   ('b0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000001'),
   ('b0000000-0000-4000-8000-000000000002', 'e0000000-0000-4000-8000-000000000001', 'a0000000-0000-4000-8000-000000000002'),
@@ -79,6 +79,28 @@ select 'קישור הזמנה נכון מציג רק שם ויחידות',
 insert into rls_results (test, passed)
 select 'קישור הזמנה שגוי לא מציג כלום',
   public.get_invite('f0000000-0000-4000-8000-000000000999') is null;
+
+do $$ begin
+  begin
+    perform public.join_unit('f0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-000000000003');
+    insert into rls_results (test, passed) values ('אי אפשר להצטרף למשתמש שכל הנפשות שלו מחוברות', false);
+  exception when check_violation then
+    insert into rls_results (test, passed) values ('אי אפשר להצטרף למשתמש שכל הנפשות שלו מחוברות', true);
+  end;
+end $$;
+
+insert into rls_results (test, passed)
+select 'דף ההזמנה מציג כמה אנשים מחוברים בכל משתמש',
+  (public.get_invite('f0000000-0000-4000-8000-000000000001') -> 'units' -> 0 ->> 'member_count') = '1';
+
+do $$ begin
+  begin
+    perform public.get_invite_token('e0000000-0000-4000-8000-000000000001');
+    insert into rls_results (test, passed) values ('מי שלא משתתף לא מקבל את קישור ההזמנה', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('מי שלא משתתף לא מקבל את קישור ההזמנה', true);
+  end;
+end $$;
 
 do $$ begin
   begin
@@ -127,6 +149,12 @@ with changed as (
 insert into rls_results (test, passed)
 select 'משתמש רגיל לא סוגר אירוע', (select count(*) from changed) = 0;
 
+with removed as (
+  delete from public.unit_members where user_id = 'a0000000-0000-4000-8000-000000000002' returning 1
+)
+insert into rls_results (test, passed)
+select 'משתמש לא מסיר משתמש אחר מהאירוע', (select count(*) from removed) = 0;
+
 with changed as (
   update public.units set headcount = 2
   where id = 'b0000000-0000-4000-8000-000000000003' returning 1
@@ -150,6 +178,30 @@ do $$ begin
     insert into rls_results (test, passed) values ('משתמש רגיל לא ממנה מארגן', true);
   end;
 end $$;
+
+do $$ begin
+  begin
+    perform invite_token from public.events;
+    insert into rls_results (test, passed) values ('משתמש רגיל לא קורא את קישור ההזמנה', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('משתמש רגיל לא קורא את קישור ההזמנה', true);
+  end;
+end $$;
+
+do $$ begin
+  begin
+    perform public.get_invite_token('e0000000-0000-4000-8000-000000000001');
+    insert into rls_results (test, passed) values ('משתתף מקבל את קישור ההזמנה', true);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('משתתף מקבל את קישור ההזמנה', false);
+  end;
+end $$;
+
+with removed as (
+  delete from public.units where id = 'b0000000-0000-4000-8000-000000000003' returning 1
+)
+insert into rls_results (test, passed)
+select 'משתמש רגיל לא מוחק יחידה', (select count(*) from removed) = 0;
 
 -- ---------------------------------------------------------------------------
 -- As Alice (entered the expense)
@@ -182,6 +234,50 @@ with changed as (
 insert into rls_results (test, passed)
 select 'מארגן משנה נפשות בכל יחידה', (select count(*) from changed) = 1;
 
+insert into rls_results (test, passed)
+select 'מארגן מקבל את קישור ההזמנה',
+  public.get_invite_token('e0000000-0000-4000-8000-000000000001') = 'f0000000-0000-4000-8000-000000000001';
+
+do $$ begin
+  begin
+    perform public.rotate_invite_token('e0000000-0000-4000-8000-000000000001');
+    insert into rls_results (test, passed) values ('מארגן מחדש את קישור ההזמנה', true);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('מארגן מחדש את קישור ההזמנה', false);
+  end;
+end $$;
+
+do $$ begin
+  begin
+    delete from public.units where id = 'b0000000-0000-4000-8000-000000000003';
+    insert into rls_results (test, passed) values ('מארגן לא מוחק יחידה שיש בה משתמשים', false);
+  exception when check_violation then
+    insert into rls_results (test, passed) values ('מארגן לא מוחק יחידה שיש בה משתמשים', true);
+  end;
+end $$;
+
+with removed as (
+  delete from public.unit_members where user_id = 'a0000000-0000-4000-8000-000000000003' returning 1
+)
+insert into rls_results (test, passed)
+select 'מארגן מסיר משתמש מיחידה', (select count(*) from removed) = 1;
+
+insert into public.units (id, event_id, name, headcount) values
+  ('b0000000-0000-4000-8000-000000000009', 'e0000000-0000-4000-8000-000000000001', 'יחידה ריקה', 2);
+
+with changed as (
+  update public.units set payment_phone = '0501234567'
+  where id = 'b0000000-0000-4000-8000-000000000009' returning 1
+)
+insert into rls_results (test, passed)
+select 'מארגן מזין טלפון ליחידה בלי משתמשים', (select count(*) from changed) = 1;
+
+with removed as (
+  delete from public.units where id = 'b0000000-0000-4000-8000-000000000009' returning 1
+)
+insert into rls_results (test, passed)
+select 'מארגן מוחק יחידה בלי משתמשים ובלי הוצאות', (select count(*) from removed) = 1;
+
 with changed as (
   update public.events set status = 'closed'
   where id = 'e0000000-0000-4000-8000-000000000001' returning 1
@@ -210,6 +306,13 @@ do $$ begin
     insert into rls_results (test, passed) values ('באירוע סגור אי אפשר להוסיף הוצאה', true);
   end;
 end $$;
+
+with changed as (
+  update public.units set payment_phone = '0521111111'
+  where id = 'b0000000-0000-4000-8000-000000000002' returning 1
+)
+insert into rls_results (test, passed)
+select 'באירוע סגור משתמש עדיין משנה טלפון לתשלום ביחידה שלו', (select count(*) from changed) = 1;
 
 with removed as (
   delete from public.expenses where id = 'c0000000-0000-4000-8000-000000000001' returning 1

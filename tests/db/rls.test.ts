@@ -116,8 +116,10 @@ describe("visibility", () => {
       "expense_participants",
       "transfers",
     ]) {
+      // "events" is read by column: the invite token column is not readable by anyone.
       const column = table === "events" ? "id" : "event_id";
-      const rows = await db.as(s.outsider, `select * from public.${table} where ${column} = $1`, [
+      const columns = table === "events" ? "id, name, status" : "*";
+      const rows = await db.as(s.outsider, `select ${columns} from public.${table} where ${column} = $1`, [
         s.eventId,
       ]);
       expect(rows, table).toHaveLength(0);
@@ -341,6 +343,8 @@ describe("expenses", () => {
   it("a unit that has expenses cannot be deleted", async () => {
     const s = await setupEvent();
     await addExpense(s.alice, s.eventId, s.organizerUnit, 10_000, [s.organizerUnit, s.bobUnit]);
+    // With users connected the new "no users" rule answers first; remove them to reach the expense rule.
+    await db.admin("delete from public.unit_members where unit_id = $1", [s.bobUnit]);
     await expect(
       db.as(s.organizer, "delete from public.units where id = $1", [s.bobUnit]),
     ).rejects.toThrow(/foreign key/);
@@ -613,6 +617,143 @@ describe("invite link", () => {
     await db.as(s.organizer, "select public.rotate_invite_token($1)", [s.eventId]);
     const [{ invite }] = await db.as(s.outsider, "select public.get_invite($1) as invite", [s.token]);
     expect(invite).toBeNull();
+  });
+});
+
+describe("stage 5: units and invite link", () => {
+  it("a unit with connected users cannot be deleted, an empty one can", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.organizer, "delete from public.units where id = $1", [s.aliceUnit]),
+    ).rejects.toThrow(/connected users/);
+    const members = await db.admin("select 1 from public.unit_members where unit_id = $1", [s.aliceUnit]);
+    expect(members).toHaveLength(1);
+
+    const [{ id }] = await db.as<{ id: string }>(
+      s.organizer,
+      "insert into public.units (event_id, name, headcount) values ($1, 'ריקה', 2) returning id",
+      [s.eventId],
+    );
+    const removed = await db.as(s.organizer, "delete from public.units where id = $1 returning id", [id]);
+    expect(removed).toHaveLength(1);
+  });
+
+  it("deleting a whole event still works when its units have users", async () => {
+    const s = await setupEvent();
+    await db.admin("delete from public.events where id = $1", [s.eventId]);
+    expect(await db.admin("select 1 from public.units where event_id = $1", [s.eventId])).toHaveLength(0);
+  });
+
+  it("a unit with an expense cannot be deleted even without users", async () => {
+    const s = await setupEvent();
+    const [{ id }] = await db.as<{ id: string }>(
+      s.organizer,
+      "insert into public.units (event_id, name, headcount) values ($1, 'משלמת', 2) returning id",
+      [s.eventId],
+    );
+    await addExpense(s.organizer, s.eventId, id, 1000, [id]);
+    await expect(db.as(s.organizer, "delete from public.units where id = $1", [id])).rejects.toThrow();
+  });
+
+  it("an organizer adds a unit with a manual payment phone", async () => {
+    const s = await setupEvent();
+    const [{ id }] = await db.as<{ id: string }>(
+      s.organizer,
+      "insert into public.units (event_id, name, headcount) values ($1, 'ללא משתמשים', 2) returning id",
+      [s.eventId],
+    );
+    const changed = await db.as(
+      s.organizer,
+      "update public.units set payment_phone = '0501234567' where id = $1 returning id",
+      [id],
+    );
+    expect(changed).toHaveLength(1);
+    const other = await db.as(s.bob, "update public.units set payment_phone = '0509999999' where id = $1 returning id", [id]);
+    expect(other).toHaveLength(0);
+  });
+
+  it("only participants can read the invite link", async () => {
+    const s = await setupEvent();
+    await expect(
+      db.as(s.alice, "select invite_token from public.events where id = $1", [s.eventId]),
+    ).rejects.toThrow(DENIED);
+    await expect(db.as(s.outsider, "select public.get_invite_token($1)", [s.eventId])).rejects.toThrow(
+      /only participants/,
+    );
+    for (const user of [s.alice, s.organizer]) {
+      const [{ t }] = await db.as<{ t: string }>(user, "select public.get_invite_token($1) as t", [s.eventId]);
+      expect(t).toBe(s.token);
+    }
+    // The other columns stay readable.
+    const events = await db.as(s.alice, "select id, name, status from public.events where id = $1", [s.eventId]);
+    expect(events).toHaveLength(1);
+  });
+
+  it("\"this is me\" works only while connected users are fewer than the headcount", async () => {
+    const s = await setupEvent();
+    // Alice's unit has 3 persons and 1 connected user: room for two more.
+    const second = await db.createUser("שני");
+    const third = await db.createUser("שלישי");
+    const fourth = await db.createUser("רביעי");
+    await db.as(second, "select public.join_unit($1, $2)", [s.token, s.aliceUnit]);
+    await db.as(third, "select public.join_unit($1, $2)", [s.token, s.aliceUnit]);
+    await expect(db.as(fourth, "select public.join_unit($1, $2)", [s.token, s.aliceUnit])).rejects.toThrow(
+      /unit is full/,
+    );
+    // Joining the same unit again by someone already in it is still fine.
+    await db.as(second, "select public.join_unit($1, $2)", [s.token, s.aliceUnit]);
+    // A larger headcount opens a place again.
+    await db.as(s.alice, "update public.units set headcount = 4 where id = $1", [s.aliceUnit]);
+    await db.as(fourth, "select public.join_unit($1, $2)", [s.token, s.aliceUnit]);
+  });
+
+  it("a single-person unit with a connected user is full", async () => {
+    const s = await setupEvent();
+    await db.as(s.bob, "update public.units set headcount = 1 where id = $1", [s.bobUnit]);
+    await expect(db.as(s.outsider, "select public.join_unit($1, $2)", [s.token, s.bobUnit])).rejects.toThrow(
+      /unit is full/,
+    );
+  });
+
+  it("the invite page tells how many users are connected to each unit", async () => {
+    const s = await setupEvent();
+    const [{ invite }] = await db.as<{ invite: { units: { id: string; member_count: number }[] } }>(
+      s.outsider,
+      "select public.get_invite($1) as invite",
+      [s.token],
+    );
+    expect(invite.units.map((u) => u.member_count)).toEqual([1, 1, 1]);
+  });
+
+  it("a user leaves their own unit, and loses access to the event", async () => {
+    const s = await setupEvent();
+    const left = await db.as(s.alice, "delete from public.unit_members where user_id = $1 returning user_id", [s.alice]);
+    expect(left).toHaveLength(1);
+    expect(await db.as(s.alice, "select id from public.events where id = $1", [s.eventId])).toHaveLength(0);
+    // The unit stays, and can be joined again.
+    await db.as(s.alice, "select public.join_unit($1, $2)", [s.token, s.aliceUnit]);
+  });
+
+  it("a user cannot remove another user from their unit; an organizer can", async () => {
+    const s = await setupEvent();
+    const byUser = await db.as(s.alice, "delete from public.unit_members where user_id = $1 returning user_id", [s.bob]);
+    expect(byUser).toHaveLength(0);
+    const byOrganizer = await db.as(s.organizer, "delete from public.unit_members where user_id = $1 returning user_id", [s.bob]);
+    expect(byOrganizer).toHaveLength(1);
+  });
+
+  it("the payment phone is editable by unit members and organizers, also in a closed event", async () => {
+    const s = await setupEvent();
+    await setStatus(s, "closed");
+    const own = await db.as(s.alice, "update public.units set payment_phone = '0521111111' where id = $1 returning id", [s.aliceUnit]);
+    expect(own).toHaveLength(1);
+    const byOrganizer = await db.as(s.organizer, "update public.units set payment_phone = '0522222222' where id = $1 returning id", [s.aliceUnit]);
+    expect(byOrganizer).toHaveLength(1);
+    const other = await db.as(s.bob, "update public.units set payment_phone = '0523333333' where id = $1 returning id", [s.aliceUnit]);
+    expect(other).toHaveLength(0);
+    await expect(
+      db.as(s.alice, "update public.units set headcount = 1 where id = $1", [s.aliceUnit]),
+    ).rejects.toThrow(/only while the event is open/);
   });
 });
 

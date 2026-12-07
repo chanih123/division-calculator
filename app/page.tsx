@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { listMyEvents } from "@/lib/events/queries";
 import { HomeContent } from "./home-content";
 
 // Cache Components: reading the session cookie is request-time data, so it lives inside <Suspense>.
@@ -25,5 +26,6 @@ async function SignedInHome() {
     .maybeSingle();
 
   const name = profile?.display_name ?? (data.user.user_metadata?.display_name as string | undefined) ?? "";
-  return <HomeContent name={name} />;
+  const events = await listMyEvents(supabase, data.user.id);
+  return <HomeContent name={name} events={events} />;
 }

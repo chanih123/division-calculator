@@ -21,6 +21,10 @@
   --color-divider: #eef3f6;
   --color-danger: #a12d2d;
   --color-danger-bg: #fbeaea;
+  --color-closed-bg: #eef2f5;
+  --color-closed-text: #3e5363;
+  --color-done-bg: #dff1e7;
+  --color-done-text: #1d5a3c;
 }
 
 body {
