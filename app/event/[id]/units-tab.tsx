@@ -1,5 +1,6 @@
 import { ActionForm, ConfirmButton } from "@/components/ui/action-form";
 import { Field } from "@/components/ui/field";
+import { Panel } from "@/components/ui/panel";
 import { PhoneIcon, UsersIcon } from "@/components/ui/icons";
 import { splitMethodLabels } from "@/lib/events/messages";
 import { eventPermissions, unitPermissions } from "@/lib/events/permissions";
@@ -27,7 +28,13 @@ export function UnitsTab({ event }: { event: EventDetails }) {
 
       {perms.addUnit && (
         <Panel title="משתמש חדש">
-          <ActionForm action={addUnit} hidden={{ eventId: event.id }} submitText="הוספה" pendingText="מוסיף...">
+          <ActionForm
+            action={addUnit}
+            hidden={{ eventId: event.id }}
+            submitText="הוספה"
+            pendingText="מוסיף..."
+            closeOnSuccess
+          >
             <Field label="שם (למשל משפחת כהן)" name="unitName" />
             <Field label="מספר נפשות" name="headcount" type="number" inputMode="numeric" min={1} max={100} defaultValue="1" />
             <Field
@@ -64,15 +71,6 @@ export function UnitsTab({ event }: { event: EventDetails }) {
         </Panel>
       )}
     </div>
-  );
-}
-
-function Panel({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <details className="rounded-[16px] bg-white">
-      <summary className="flex min-h-14 cursor-pointer items-center px-5 text-base font-bold text-ink">{title}</summary>
-      <div className="flex flex-col gap-4 border-t border-divider px-5 py-4">{children}</div>
-    </details>
   );
 }
 

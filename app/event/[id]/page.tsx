@@ -2,12 +2,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
-import { StatusPill } from "@/components/ui/status-pill";
 import { BackLink } from "@/components/ui/page-header";
 import { splitMethodLabels } from "@/lib/events/messages";
 import { getEventDetails } from "@/lib/events/queries";
+import { getEventExpenses } from "@/lib/expenses/queries";
+import { eventBalances } from "@/lib/expenses/to-calc";
 import { totalHeadcount } from "@/lib/events/units";
 import { createClient } from "@/lib/supabase/server";
+import { BalanceCard } from "./balance-card";
+import { BalancesTab } from "./balances-tab";
+import { ExpensesTab } from "./expenses-tab";
 import { ShareMenu } from "./share-menu";
 import { UnitsTab } from "./units-tab";
 
@@ -48,10 +52,20 @@ async function EventScreen({
   const event = await getEventDetails(supabase, id, auth.user.id);
   if (!event) notFound();
 
-  // Until the expenses stage, the working tab is the default.
-  const tab: TabKey = TABS.some((t) => t.key === tabParam) ? (tabParam as TabKey) : "units";
-  const { data: token } = await supabase.rpc("get_invite_token", { p_event_id: id });
-  const myUnit = event.units.find((u) => u.id === event.myUnitId);
+  const tab: TabKey = TABS.some((t) => t.key === tabParam) ? (tabParam as TabKey) : "expenses";
+  const [{ data: token }, data] = await Promise.all([
+    supabase.rpc("get_invite_token", { p_event_id: id }),
+    getEventExpenses(supabase, id),
+  ]);
+  // Calculated on every visit with the current split method; nothing is stored.
+  const balances = eventBalances({
+    units: event.units,
+    expenses: data.expenses,
+    participants: data.participants,
+    transfers: data.transfers,
+    splitMethod: event.splitMethod,
+  });
+  const total = data.expenses.reduce((sum, e) => sum + e.amount, 0);
 
   return (
     <main className="mx-auto flex w-full max-w-[640px] flex-1 flex-col gap-4 px-5 py-6">
@@ -68,13 +82,7 @@ async function EventScreen({
         )}
       </header>
 
-      <section className="flex items-center justify-between gap-3 rounded-[20px] bg-white p-5">
-        <div className="min-w-0">
-          <p className="text-sm text-ink-soft">{myUnit ? myUnit.name : event.isOrganizer ? "מארגנת" : ""}</p>
-          {myUnit && <p className="text-lg font-bold text-ink">{myUnit.headcount} נפשות</p>}
-        </div>
-        <StatusPill status={event.status} />
-      </section>
+      <BalanceCard event={event} balances={balances} total={total} />
 
       <nav aria-label="לשוניות האירוע" className="grid grid-cols-3 gap-1 rounded-2xl bg-tint p-1">
         {TABS.map((t) => (
@@ -92,12 +100,8 @@ async function EventScreen({
       </nav>
 
       {tab === "units" && <UnitsTab event={event} />}
-      {tab === "expenses" && <ComingSoon text="ההוצאות יופיעו כאן בקרוב. עוד קצת סבלנות." />}
-      {tab === "balances" && <ComingSoon text="היתרות יופיעו כאן אחרי שיוזנו הוצאות. בקרוב." />}
+      {tab === "expenses" && <ExpensesTab event={event} data={data} />}
+      {tab === "balances" && <BalancesTab event={event} balances={balances} />}
     </main>
   );
-}
-
-function ComingSoon({ text }: { text: string }) {
-  return <p className="rounded-[20px] bg-white p-5 text-center text-sm text-ink-soft">{text}</p>;
 }

@@ -142,6 +142,8 @@ describe("home list", () => {
     myHeadcount: 1,
     participantCount: 1,
     organizerNames: [],
+    expenseCount: 0,
+    myBalance: 0,
   });
 
   it("splits open from closed/completed, newest first", () => {

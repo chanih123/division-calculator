@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { eventBalances } from "@/lib/expenses/to-calc";
 import type { EventListItem, EventStatus, SplitMethod } from "./types";
 
 // Never "select *" on events: the invite_token column is not readable (see stage 5 migration).
@@ -33,10 +34,21 @@ export async function listMyEvents(supabase: Client, userId: string): Promise<Ev
   if (!events?.length) return [];
   const ids = events.map((e) => e.id);
 
-  const [{ data: units }, { data: members }, { data: organizers }] = await Promise.all([
-    supabase.from("units").select("id, event_id").in("event_id", ids),
+  const [
+    { data: units },
+    { data: members },
+    { data: organizers },
+    { data: expenses },
+    { data: participants },
+    { data: transfers },
+  ] = await Promise.all([
+    // Same order as the event screen: it decides who gets a leftover agora.
+    supabase.from("units").select("id, event_id, name, headcount").in("event_id", ids).order("created_at").order("name"),
     supabase.from("unit_members").select("unit_id, event_id, user_id").in("event_id", ids),
     supabase.from("event_organizers").select("event_id, user_id").in("event_id", ids),
+    supabase.from("expenses").select("id, event_id, amount, paid_by_unit_id").in("event_id", ids),
+    supabase.from("expense_participants").select("expense_id, event_id, unit_id, headcount_override").in("event_id", ids),
+    supabase.from("transfers").select("event_id, from_unit_id, to_unit_id, amount").in("event_id", ids),
   ]);
   const { data: myUnits } = await supabase
     .from("units")
@@ -51,6 +63,18 @@ export async function listMyEvents(supabase: Client, userId: string): Promise<Ev
 
   return events.map((e) => {
     const mine = (myUnits ?? []).find((u) => u.event_id === e.id);
+    const eventExpenses = (expenses ?? []).filter((x) => x.event_id === e.id);
+    let myBalance: number | null = null;
+    if (mine) {
+      const balances = eventBalances({
+        units: (units ?? []).filter((u) => u.event_id === e.id),
+        expenses: eventExpenses,
+        participants: (participants ?? []).filter((p) => p.event_id === e.id),
+        transfers: (transfers ?? []).filter((t) => t.event_id === e.id),
+        splitMethod: e.split_method as SplitMethod,
+      });
+      myBalance = balances?.find((b) => b.unitId === mine.id)?.balance ?? null;
+    }
     return {
       id: e.id,
       name: e.name,
@@ -63,6 +87,8 @@ export async function listMyEvents(supabase: Client, userId: string): Promise<Ev
         .filter((o) => o.event_id === e.id)
         .map((o) => nameOf.get(o.user_id) ?? "")
         .filter(Boolean),
+      expenseCount: eventExpenses.length,
+      myBalance,
     };
   });
 }

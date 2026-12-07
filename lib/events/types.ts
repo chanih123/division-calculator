@@ -12,4 +12,7 @@ export interface EventListItem {
   myHeadcount: number;
   participantCount: number;
   organizerNames: string[];
+  expenseCount: number;
+  /** My unit's balance in agorot (positive: owed money). Null without a unit, or if it could not be calculated. */
+  myBalance: number | null;
 }

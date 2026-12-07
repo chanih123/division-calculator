@@ -112,6 +112,17 @@ do $$ begin
   end;
 end $$;
 
+-- Stage 6: expenses are saved through save_expense() (expense + participants together).
+do $$ begin
+  begin
+    perform public.save_expense(null, 'e0000000-0000-4000-8000-000000000001', 5000, 'b0000000-0000-4000-8000-000000000002', 'בדיקה', current_date, null,
+      '[{"unit_id":"b0000000-0000-4000-8000-000000000002"}]'::jsonb);
+    insert into rls_results (test, passed) values ('מי שלא משתתף לא מוסיף הוצאה דרך save_expense', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('מי שלא משתתף לא מוסיף הוצאה דרך save_expense', true);
+  end;
+end $$;
+
 -- ---------------------------------------------------------------------------
 -- As Bob (regular participant)
 -- ---------------------------------------------------------------------------
@@ -134,6 +145,26 @@ with removed as (
 )
 insert into rls_results (test, passed)
 select 'משתמש לא מוחק הוצאה של מישהו אחר', (select count(*) from removed) = 0;
+
+do $$
+declare v_id uuid;
+begin
+  v_id := public.save_expense(null, 'e0000000-0000-4000-8000-000000000001', 16000, 'b0000000-0000-4000-8000-000000000003', 'יין', current_date, null,
+    '[{"unit_id":"b0000000-0000-4000-8000-000000000002","headcount_override":1},{"unit_id":"b0000000-0000-4000-8000-000000000003"}]'::jsonb);
+  insert into rls_results (test, passed)
+  select 'משתתף מוסיף הוצאה עם משתתפים דרך save_expense',
+    (select count(*) from public.expense_participants where expense_id = v_id) = 2;
+end $$;
+
+do $$ begin
+  begin
+    perform public.save_expense('c0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 5000, 'b0000000-0000-4000-8000-000000000003', 'בדיקה', current_date, null,
+      '[{"unit_id":"b0000000-0000-4000-8000-000000000002"}]'::jsonb);
+    insert into rls_results (test, passed) values ('משתמש לא עורך דרך save_expense הוצאה של מישהו אחר', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('משתמש לא עורך דרך save_expense הוצאה של מישהו אחר', true);
+  end;
+end $$;
 
 with changed as (
   update public.events set split_method = 'equalPerUnit'
@@ -215,6 +246,16 @@ with changed as (
 insert into rls_results (test, passed)
 select 'מי שהזין הוצאה עורך אותה', (select count(*) from changed) = 1;
 
+do $$ begin
+  begin
+    perform public.save_expense('c0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 5000, 'b0000000-0000-4000-8000-000000000002', 'בדיקה', current_date, null,
+      '[{"unit_id":"b0000000-0000-4000-8000-000000000002","headcount_override":1},{"unit_id":"b0000000-0000-4000-8000-000000000003"}]'::jsonb);
+    insert into rls_results (test, passed) values ('מי שהזין הוצאה עורך אותה דרך save_expense', true);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('מי שהזין הוצאה עורך אותה דרך save_expense', false);
+  end;
+end $$;
+
 -- ---------------------------------------------------------------------------
 -- As the organizer
 -- ---------------------------------------------------------------------------
@@ -226,6 +267,16 @@ with changed as (
 )
 insert into rls_results (test, passed)
 select 'מארגן עורך כל הוצאה', (select count(*) from changed) = 1;
+
+do $$ begin
+  begin
+    perform public.save_expense('c0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 5000, 'b0000000-0000-4000-8000-000000000002', 'בדיקה', current_date, null,
+      '[{"unit_id":"b0000000-0000-4000-8000-000000000002"}]'::jsonb);
+    insert into rls_results (test, passed) values ('מארגן עורך דרך save_expense הוצאה של מישהו אחר', true);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('מארגן עורך דרך save_expense הוצאה של מישהו אחר', false);
+  end;
+end $$;
 
 with changed as (
   update public.units set headcount = 3
@@ -292,6 +343,16 @@ with changed as (
 insert into rls_results (test, passed)
 select 'באירוע סגור גם מארגן לא עורך הוצאה', (select count(*) from changed) = 0;
 
+do $$ begin
+  begin
+    perform public.save_expense('c0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 5000, 'b0000000-0000-4000-8000-000000000002', 'בדיקה', current_date, null,
+      '[{"unit_id":"b0000000-0000-4000-8000-000000000002"}]'::jsonb);
+    insert into rls_results (test, passed) values ('באירוע סגור גם מארגן לא עורך דרך save_expense', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('באירוע סגור גם מארגן לא עורך דרך save_expense', true);
+  end;
+end $$;
+
 -- ---------------------------------------------------------------------------
 -- As Alice again, after closing
 -- ---------------------------------------------------------------------------
@@ -319,6 +380,26 @@ with removed as (
 )
 insert into rls_results (test, passed)
 select 'באירוע סגור אי אפשר למחוק הוצאה', (select count(*) from removed) = 0;
+
+do $$ begin
+  begin
+    perform public.save_expense(null, 'e0000000-0000-4000-8000-000000000001', 5000, 'b0000000-0000-4000-8000-000000000002', 'בדיקה', current_date, null,
+      '[{"unit_id":"b0000000-0000-4000-8000-000000000002"}]'::jsonb);
+    insert into rls_results (test, passed) values ('באירוע סגור אי אפשר להוסיף הוצאה דרך save_expense', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('באירוע סגור אי אפשר להוסיף הוצאה דרך save_expense', true);
+  end;
+end $$;
+
+do $$ begin
+  begin
+    perform public.save_expense('c0000000-0000-4000-8000-000000000001', 'e0000000-0000-4000-8000-000000000001', 5000, 'b0000000-0000-4000-8000-000000000002', 'בדיקה', current_date, null,
+      '[{"unit_id":"b0000000-0000-4000-8000-000000000002"}]'::jsonb);
+    insert into rls_results (test, passed) values ('באירוע סגור אי אפשר לערוך הוצאה דרך save_expense', false);
+  exception when insufficient_privilege then
+    insert into rls_results (test, passed) values ('באירוע סגור אי אפשר לערוך הוצאה דרך save_expense', true);
+  end;
+end $$;
 
 -- ---------------------------------------------------------------------------
 -- Not signed in

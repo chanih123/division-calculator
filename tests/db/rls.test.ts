@@ -830,6 +830,128 @@ describe("transfers (\"I paid\")", () => {
   });
 });
 
+describe("save_expense (stage 6)", () => {
+  type P = { unit_id: string; headcount_override?: number | null };
+
+  async function save(
+    userId: string,
+    s: Scenario,
+    opts: { id?: string | null; amount?: number; paidBy?: string; participants: P[]; receipt?: string | null },
+  ): Promise<string> {
+    const [{ id }] = await db.as<{ id: string }>(
+      userId,
+      "select public.save_expense($1, $2, $3, $4, $5, $6, $7, $8) as id",
+      [
+        opts.id ?? null,
+        s.eventId,
+        opts.amount ?? 16_000,
+        opts.paidBy ?? s.aliceUnit,
+        "  יין  ",
+        "2026-12-04",
+        opts.receipt ?? null,
+        JSON.stringify(opts.participants),
+      ],
+    );
+    return id;
+  }
+
+  async function participantsOf(expenseId: string) {
+    return db.admin<{ unit_id: string; headcount_override: number | null }>(
+      "select unit_id, headcount_override from public.expense_participants where expense_id = $1 order by unit_id",
+      [expenseId],
+    );
+  }
+
+  it("adds an expense with its participants in one step", async () => {
+    const s = await setupEvent();
+    const id = await save(s.alice, s, {
+      participants: [{ unit_id: s.aliceUnit, headcount_override: 2 }, { unit_id: s.organizerUnit }],
+    });
+    const [row] = await db.admin<{ description: string; expense_date: string; created_by: string }>(
+      "select description, expense_date::text, created_by from public.expenses where id = $1",
+      [id],
+    );
+    expect(row).toEqual({ description: "יין", expense_date: "2026-12-04", created_by: s.alice });
+    expect(await participantsOf(id)).toEqual(
+      [
+        { unit_id: s.aliceUnit, headcount_override: 2 },
+        { unit_id: s.organizerUnit, headcount_override: null },
+      ].sort((a, b) => a.unit_id.localeCompare(b.unit_id)),
+    );
+  });
+
+  it("editing replaces the participants", async () => {
+    const s = await setupEvent();
+    const id = await save(s.alice, s, { participants: [{ unit_id: s.aliceUnit }, { unit_id: s.bobUnit }] });
+    await save(s.alice, s, { id, amount: 9_000, participants: [{ unit_id: s.organizerUnit }] });
+    expect(await participantsOf(id)).toEqual([{ unit_id: s.organizerUnit, headcount_override: null }]);
+    const [{ amount }] = await db.admin<{ amount: number }>("select amount from public.expenses where id = $1", [id]);
+    expect(amount).toBe(9_000);
+  });
+
+  it("an expense without participants, or with the same one twice, is rejected and nothing is saved", async () => {
+    const s = await setupEvent();
+    await expect(save(s.alice, s, { participants: [] })).rejects.toThrow(/at least one participant/);
+    await expect(
+      save(s.alice, s, { participants: [{ unit_id: s.aliceUnit }, { unit_id: s.aliceUnit }] }),
+    ).rejects.toThrow(/twice/);
+    const rows = await db.admin("select id from public.expenses where event_id = $1", [s.eventId]);
+    expect(rows).toHaveLength(0);
+  });
+
+  it("a user cannot edit someone else's expense through it; an organizer can", async () => {
+    const s = await setupEvent();
+    const id = await save(s.alice, s, { participants: [{ unit_id: s.aliceUnit }] });
+    await expect(save(s.bob, s, { id, amount: 1, participants: [{ unit_id: s.bobUnit }] })).rejects.toThrow(
+      /not editable/,
+    );
+    expect(await participantsOf(id)).toEqual([{ unit_id: s.aliceUnit, headcount_override: null }]);
+
+    await save(s.organizer, s, { id, participants: [{ unit_id: s.bobUnit }] });
+    expect(await participantsOf(id)).toEqual([{ unit_id: s.bobUnit, headcount_override: null }]);
+  });
+
+  it("an outsider cannot add an expense through it", async () => {
+    const s = await setupEvent();
+    await expect(save(s.outsider, s, { participants: [{ unit_id: s.aliceUnit }] })).rejects.toThrow(DENIED);
+  });
+
+  it("in a closed event nobody adds or edits through it", async () => {
+    const s = await setupEvent();
+    const id = await save(s.alice, s, { participants: [{ unit_id: s.aliceUnit }] });
+    await setStatus(s, "closed");
+    for (const user of [s.alice, s.organizer]) {
+      await expect(save(user, s, { participants: [{ unit_id: s.aliceUnit }] })).rejects.toThrow(DENIED);
+      await expect(save(user, s, { id, amount: 1, participants: [{ unit_id: s.aliceUnit }] })).rejects.toThrow(
+        /not editable/,
+      );
+    }
+  });
+
+  it("a per-expense headcount above the unit's headcount is rejected", async () => {
+    const s = await setupEvent();
+    await expect(
+      save(s.alice, s, { participants: [{ unit_id: s.aliceUnit, headcount_override: 4 }] }),
+    ).rejects.toThrow(/exceeds the unit headcount/);
+  });
+
+  it("a participant from another event is rejected", async () => {
+    const s = await setupEvent();
+    const other = await setupEvent();
+    await expect(save(s.alice, s, { participants: [{ unit_id: other.aliceUnit }] })).rejects.toThrow(/foreign key/);
+  });
+
+  it("the receipt path must be inside the event's own folder", async () => {
+    const s = await setupEvent();
+    const other = await setupEvent();
+    await expect(
+      save(s.alice, s, { participants: [{ unit_id: s.aliceUnit }], receipt: `${other.eventId}/r.jpg` }),
+    ).rejects.toThrow(/expenses_receipt_path_in_event/);
+    const id = await save(s.alice, s, { participants: [{ unit_id: s.aliceUnit }], receipt: `${s.eventId}/r.jpg` });
+    expect(id).toBeTruthy();
+  });
+});
+
 describe("manual check script (supabase/tests/rls_check.sql)", () => {
   it("passes every check and leaves no test data behind", async () => {
     const sql = readFileSync(path.resolve(process.cwd(), "supabase", "tests", "rls_check.sql"), "utf8");

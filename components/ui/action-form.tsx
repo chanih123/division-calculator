@@ -24,6 +24,7 @@ export function ActionForm({
   pendingText = "שומר...",
   className = "flex flex-col gap-3",
   size = "small",
+  closeOnSuccess = false,
   children,
 }: {
   action: FormAction;
@@ -32,9 +33,16 @@ export function ActionForm({
   pendingText?: string;
   className?: string;
   size?: "primary" | "small";
+  /** Close the panel this form is in (see Panel) after a successful save. */
+  closeOnSuccess?: boolean;
   children: React.ReactNode;
 }) {
-  const [state, formAction] = useActionState<ActionState, FormData>(action, {});
+  const closePanel = useClosePanel();
+  const [state, formAction] = useActionState<ActionState, FormData>(async (prev, formData) => {
+    const result = await action(prev, formData);
+    if (closeOnSuccess && result.saved && !result.error) closePanel?.();
+    return result;
+  }, {});
   return (
     <form action={formAction} className={className} noValidate>
       {Object.entries(hidden ?? {}).map(([name, value]) => (
@@ -49,7 +57,7 @@ export function ActionForm({
       <SubmitButton pendingText={pendingText} size={size}>
         {submitText}
       </SubmitButton>
-      {state.saved && !state.error && <p className="text-sm text-done-text">נשמר</p>}
+      {state.saved && !state.error && !closeOnSuccess && <p className="text-sm text-done-text">נשמר</p>}
     </form>
   );
 }

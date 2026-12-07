@@ -20,6 +20,8 @@ const event = (over: Partial<EventListItem>): EventListItem => ({
   myHeadcount: 4,
   participantCount: 3,
   organizerNames: ["נועה"],
+  expenseCount: 3,
+  myBalance: -8_000,
   ...over,
 });
 
@@ -58,4 +60,22 @@ test("the word for a payment unit on screen is user, never unit", () => {
   expect(container.textContent).toContain("3 משתמשים");
   expect(container.textContent).not.toContain("יחידה");
   expect(container.textContent).not.toContain("יחידות");
+});
+
+test("an open event shows my balance and the number of expenses, as in the design", () => {
+  const { container } = render(
+    <HomeContent
+      name="נועה"
+      events={[
+        event({}),
+        event({ id: "e2", name: "ארוחה", myUnitName: "משפחת לוי", myBalance: 60_000, expenseCount: 1 }),
+        event({ id: "e3", name: "פיקניק", myUnitName: "משפחת מזרחי", myBalance: 0, expenseCount: 0 }),
+      ]}
+    />,
+  );
+  expect(container.textContent).toContain("3 משתמשים · 3 הוצאות");
+  expect(container.textContent).toContain("1 הוצאה");
+  expect(screen.getByText("חייב 80 ₪")).toBeDefined();
+  expect(screen.getByText("מגיע לו 600 ₪")).toBeDefined();
+  expect(screen.getByText("מאוזן")).toBeDefined();
 });

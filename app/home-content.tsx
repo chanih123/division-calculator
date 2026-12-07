@@ -2,6 +2,7 @@ import Link from "next/link";
 import { StatusPill } from "@/components/ui/status-pill";
 import { LogOutIcon, PlusIcon } from "@/components/ui/icons";
 import { partitionEvents } from "@/lib/events/list";
+import { describeBalance } from "@/lib/expenses/format";
 import type { EventListItem } from "@/lib/events/types";
 import { logOut } from "./(auth)/actions";
 import { InviteLinkForm } from "./invite-link-form";
@@ -69,7 +70,7 @@ export function HomeContent({ name, events }: { name: string; events: EventListI
 }
 
 function subtitle(e: EventListItem) {
-  const parts = [`${e.participantCount} משתמשים`];
+  const parts = [`${e.participantCount} משתמשים`, e.expenseCount === 1 ? "1 הוצאה" : `${e.expenseCount} הוצאות`];
   if (e.organizerNames.length > 0) parts.push(`מארגנת: ${e.organizerNames.join(", ")}`);
   return parts.join(" · ");
 }
@@ -85,11 +86,16 @@ function OpenEventCard({ event }: { event: EventListItem }) {
       {event.myUnitName && (
         <p className="flex items-center justify-between rounded-2xl bg-background px-4 py-3 text-sm">
           <span className="text-ink-soft">{event.myUnitName}</span>
-          <span className="font-medium text-ink">{event.myHeadcount} נפשות</span>
+          <MyBalance balance={event.myBalance} />
         </p>
       )}
     </Link>
   );
+}
+
+function MyBalance({ balance, className = "font-bold text-ink" }: { balance: number | null; className?: string }) {
+  if (balance === null) return null;
+  return <span className={className}>{describeBalance(balance).text}</span>;
 }
 
 function PreviousEventCard({ event }: { event: EventListItem }) {
@@ -101,6 +107,11 @@ function PreviousEventCard({ event }: { event: EventListItem }) {
       <div className="min-w-0">
         <h3 className="truncate text-base font-medium text-ink">{event.name}</h3>
         <p className="text-sm text-ink-soft">{subtitle(event)}</p>
+        {event.myUnitName && (
+          <p className="text-sm text-ink-soft">
+            {event.myUnitName}: <MyBalance balance={event.myBalance} className="font-medium text-ink" />
+          </p>
+        )}
       </div>
       <StatusPill status={event.status} />
     </Link>
