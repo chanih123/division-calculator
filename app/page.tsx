@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
+import { isSiteAdmin } from "@/lib/auth/account";
 import { createClient } from "@/lib/supabase/server";
 import { listMyEvents } from "@/lib/events/queries";
 import { HomeContent } from "./home-content";
@@ -27,5 +28,5 @@ async function SignedInHome() {
 
   const name = profile?.display_name ?? (data.user.user_metadata?.display_name as string | undefined) ?? "";
   const events = await listMyEvents(supabase, data.user.id);
-  return <HomeContent name={name} events={events} />;
+  return <HomeContent name={name} events={events} isSiteAdmin={isSiteAdmin(data.user.app_metadata)} />;
 }

@@ -8,7 +8,15 @@ import { logOut } from "./(auth)/actions";
 import { InviteLinkForm } from "./invite-link-form";
 
 // Signed-in home screen: my events, open first, then previous ones.
-export function HomeContent({ name, events }: { name: string; events: EventListItem[] }) {
+export function HomeContent({
+  name,
+  events,
+  isSiteAdmin = false,
+}: {
+  name: string;
+  events: EventListItem[];
+  isSiteAdmin?: boolean;
+}) {
   const { open, previous } = partitionEvents(events);
 
   return (
@@ -57,13 +65,27 @@ export function HomeContent({ name, events }: { name: string; events: EventListI
       <div className="mt-auto flex flex-col gap-4">
         <InviteLinkForm />
 
-      <Link
-        href="/event/new"
-        className="flex h-[54px] items-center justify-center gap-2 rounded-2xl bg-primary text-base font-bold text-on-primary"
-      >
-        אירוע חדש
-        <PlusIcon />
-      </Link>
+        <Link
+          href="/event/new"
+          className="flex h-[54px] items-center justify-center gap-2 rounded-2xl bg-primary text-base font-bold text-on-primary"
+        >
+          אירוע חדש
+          <PlusIcon />
+        </Link>
+
+        <nav aria-label="החשבון שלי" className="flex justify-center gap-2">
+          <Link
+            href="/account/password"
+            className="flex min-h-11 items-center rounded-2xl px-4 text-sm font-medium text-link"
+          >
+            שינוי סיסמה
+          </Link>
+          {isSiteAdmin && (
+            <Link href="/admin" className="flex min-h-11 items-center rounded-2xl px-4 text-sm font-medium text-link">
+              ניהול
+            </Link>
+          )}
+        </nav>
       </div>
     </main>
   );

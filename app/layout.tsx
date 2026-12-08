@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Heebo } from "next/font/google";
 import "./globals.css";
 
@@ -10,6 +10,12 @@ const heebo = Heebo({
 export const metadata: Metadata = {
   title: "מחשבון חלוקה",
   description: "חישוב מי חייב כמה למי אחרי יציאה, טיול או מסיבה משותפת",
+  // Opened from the iPhone home screen: full screen, with this name under the icon.
+  appleWebApp: { capable: true, title: "חלוקה", statusBarStyle: "default" },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#F3F8FB",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

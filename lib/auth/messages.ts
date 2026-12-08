@@ -16,4 +16,12 @@ export const messages = {
   tooManyAttempts: "יותר מדי ניסיונות. נסי שוב בעוד כמה דקות",
   generic: "משהו השתבש, נסי שוב בעוד רגע",
   forgotPassword: "שכחת סיסמה? פני למנהלת האתר לאיפוס",
+  // Changing the password
+  passwordSameAsCurrent: "הסיסמה החדשה זהה לנוכחית",
+  currentPasswordWrong: "הסיסמה הנוכחית שגויה",
+  mustChangePassword: "נכנסת עם סיסמה זמנית. נא לבחור סיסמה חדשה משלך כדי להמשיך.",
+  // Site admin
+  userNotFound: "לא נמצא משתמש עם מספר הטלפון הזה",
+  tempPasswordSet: "הסיסמה הזמנית נקבעה. בכניסה הבאה המשתמש יתבקש לבחור סיסמה חדשה.",
+  adminUnavailable: "הפעולה לא זמינה כרגע: המפתח הסודי לא מוגדר בשרת",
 } as const;

@@ -17,10 +17,21 @@ const SUPABASE_STUB = `
   create table auth.users (
     id uuid primary key,
     email text,
-    raw_user_meta_data jsonb not null default '{}'::jsonb
+    raw_user_meta_data jsonb not null default '{}'::jsonb,
+    raw_app_meta_data jsonb not null default '{}'::jsonb
+  );
+  create table auth.identities (
+    id uuid primary key default gen_random_uuid(),
+    user_id uuid not null references auth.users (id) on delete cascade,
+    provider text not null default 'email',
+    identity_data jsonb not null default '{}'::jsonb,
+    email text generated always as (lower(identity_data ->> 'email')) stored
   );
   create function auth.uid() returns uuid language sql stable as $$
     select nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')::uuid
+  $$;
+  create function auth.jwt() returns jsonb language sql stable as $$
+    select nullif(current_setting('request.jwt.claims', true), '')::jsonb
   $$;
 
   create schema storage;
@@ -46,6 +57,11 @@ const MIGRATIONS_DIR = path.resolve(process.cwd(), "supabase", "migrations");
 
 export type Row = Record<string, unknown>;
 
+/** Same rule as lib/auth/phone.ts: "0501234567" -> "972501234567@phone.invalid". */
+export function internalEmail(phone: string): string {
+  return `972${phone.slice(1)}@phone.invalid`;
+}
+
 export class TestDb {
   private phoneCounter = 0;
 
@@ -56,14 +72,18 @@ export class TestDb {
     return (await this.db.query<T>(sql, params)).rows;
   }
 
-  /** Creates a signed-up user (the trigger creates the profile) and returns its id. */
-  async createUser(displayName: string): Promise<string> {
-    const id = crypto.randomUUID();
+  /** A new, unused phone number in local format ("05XXXXXXXX"). */
+  nextPhone(): string {
     this.phoneCounter += 1;
-    const phone = `05${String(this.phoneCounter).padStart(8, "0")}`;
+    return `05${String(this.phoneCounter).padStart(8, "0")}`;
+  }
+
+  /** Creates a signed-up user (the trigger creates the profile) and returns its id. */
+  async createUser(displayName: string, phone = this.nextPhone()): Promise<string> {
+    const id = crypto.randomUUID();
     await this.admin(
-      "insert into auth.users (id, raw_user_meta_data) values ($1, $2)",
-      [id, JSON.stringify({ display_name: displayName, phone })],
+      "insert into auth.users (id, email, raw_user_meta_data) values ($1, $2, $3)",
+      [id, internalEmail(phone), JSON.stringify({ display_name: displayName, phone })],
     );
     return id;
   }
@@ -71,14 +91,16 @@ export class TestDb {
   /**
    * Runs SQL as a signed-in user, through RLS, the way requests from the
    * browser run in Supabase (role "authenticated" + the user's id).
+   * appMetadata goes into the token as app_metadata (for example { site_admin: true }).
    */
   async as<T extends Row = Row>(
     userId: string,
     sql: string,
     params: unknown[] = [],
+    appMetadata: Record<string, unknown> = {},
   ): Promise<T[]> {
     await this.db.query("select set_config('request.jwt.claims', $1, false)", [
-      JSON.stringify({ sub: userId, role: "authenticated" }),
+      JSON.stringify({ sub: userId, role: "authenticated", app_metadata: appMetadata }),
     ]);
     await this.db.exec("set role authenticated");
     try {

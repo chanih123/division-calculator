@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { CHANGE_PASSWORD_PATH, mustChangePassword } from "@/lib/auth/account";
 import { loginUrlFor } from "@/lib/auth/redirect";
 
 const PUBLIC_PATHS = ["/login", "/signup"];
@@ -40,5 +41,9 @@ export async function updateSession(request: NextRequest) {
 
   if (!loggedIn && !isPublic) return redirectTo(loginUrlFor(pathname + search));
   if (loggedIn && isPublic) return redirectTo("/");
+  // Signed in with a temporary password from the site admin: pick a new one first.
+  if (loggedIn && mustChangePassword(data?.claims?.app_metadata) && pathname !== CHANGE_PASSWORD_PATH) {
+    return redirectTo(CHANGE_PASSWORD_PATH);
+  }
   return response;
 }

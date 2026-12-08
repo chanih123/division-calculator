@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createTestDb, type TestDb } from "./setup";
+import { createTestDb, internalEmail, type TestDb } from "./setup";
 
 /**
  * Proves the Row Level Security rules from docs/spec.md ("תפקידים והרשאות")
@@ -1060,6 +1060,70 @@ describe("save_expense (stage 6)", () => {
     ).rejects.toThrow(/expenses_receipt_path_in_event/);
     const id = await save(s.alice, s, { participants: [{ unit_id: s.aliceUnit }], receipt: `${s.eventId}/r.jpg` });
     expect(id).toBeTruthy();
+  });
+});
+
+describe("stage 8: sign-up, login e-mail, receipts, site admin", () => {
+  it("rejects a sign-up whose phone does not match the login e-mail", async () => {
+    const real = db.nextPhone();
+    const claimed = db.nextPhone();
+    await expect(
+      db.admin("insert into auth.users (id, email, raw_user_meta_data) values ($1, $2, $3)", [
+        crypto.randomUUID(),
+        internalEmail(real),
+        JSON.stringify({ display_name: "מתחזה", phone: claimed }),
+      ]),
+    ).rejects.toThrow(/does not match/);
+    const profiles = await db.admin("select id from public.profiles where phone = $1", [claimed]);
+    expect(profiles).toHaveLength(0);
+  });
+
+  it("blocks changing the login e-mail to another phone's e-mail", async () => {
+    const user = await db.createUser("משתמשת");
+    await expect(
+      db.admin("update auth.users set email = $1 where id = $2", [internalEmail(db.nextPhone()), user]),
+    ).rejects.toThrow(/cannot be changed/);
+    // Other updates (as Supabase does on every sign-in) still work.
+    await db.admin("update auth.users set raw_app_meta_data = '{\"x\":1}' where id = $1", [user]);
+  });
+
+  it("allows the e-mail to follow a phone changed in the profile (SQL Editor)", async () => {
+    const user = await db.createUser("משתמשת");
+    const newPhone = db.nextPhone();
+    await db.admin("update public.profiles set phone = $1 where id = $2", [newPhone, user]);
+    await db.admin("update auth.users set email = $1 where id = $2", [internalEmail(newPhone), user]);
+  });
+
+  it("one receipt photo belongs to one expense only", async () => {
+    const s = await setupEvent();
+    const path = `${s.eventId}/shared.jpg`;
+    const first = await addExpense(s.alice, s.eventId, s.aliceUnit, 1000, [s.aliceUnit]);
+    const second = await addExpense(s.bob, s.eventId, s.bobUnit, 1000, [s.bobUnit]);
+    await db.as(s.alice, "update public.expenses set receipt_path = $1 where id = $2", [path, first]);
+    await expect(
+      db.as(s.bob, "update public.expenses set receipt_path = $1 where id = $2", [path, second]),
+    ).rejects.toThrow(/expenses_receipt_path_unique/);
+  });
+
+  it("only a site admin can look up a user by phone", async () => {
+    const phone = db.nextPhone();
+    const target = await db.createUser("נשכחת", phone);
+    const someone = await db.createUser("רגילה");
+
+    await expect(
+      db.as(someone, "select * from public.admin_find_user($1)", [phone]),
+    ).rejects.toThrow(/site admins only/);
+    await expect(
+      db.as(someone, "select * from public.admin_find_user($1)", [phone], { site_admin: false }),
+    ).rejects.toThrow(/site admins only/);
+
+    const found = await db.as<{ id: string; display_name: string }>(
+      someone,
+      "select * from public.admin_find_user($1)",
+      [phone],
+      { site_admin: true },
+    );
+    expect(found).toEqual([{ id: target, display_name: "נשכחת" }]);
   });
 });
 

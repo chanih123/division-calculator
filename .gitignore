@@ -38,6 +38,9 @@ yarn-error.log*
 # vercel
 .vercel
 
+# data backups (npm run backup): phone numbers and encrypted passwords, never in Git
+/backups/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts
