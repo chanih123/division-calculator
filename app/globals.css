@@ -27,6 +27,11 @@
   --color-done-text: #1d5a3c;
 }
 
+/* iOS: the date's text sits in its own box, left-aligned by default. */
+input[type="date"]::-webkit-date-and-time-value {
+  text-align: right;
+}
+
 body {
   background: var(--background);
   color: var(--foreground);

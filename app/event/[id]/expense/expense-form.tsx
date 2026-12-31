@@ -246,7 +246,9 @@ export function ExpenseForm({
                 setDate(e.target.value);
                 setErrors((x) => ({ ...x, date: undefined }));
               }}
-              className={`min-h-11 w-full rounded-xl border bg-white px-3 text-base text-ink ${
+              // iOS gives date fields a wide minimum width of their own, which pushed the
+              // form past the screen: drop the native look and let it shrink to its column.
+              className={`block min-h-11 w-full min-w-0 max-w-full appearance-none rounded-xl border bg-white px-3 text-right text-base text-ink ${
                 errors.date ? "border-danger" : "border-line"
               }`}
             />
