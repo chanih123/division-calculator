@@ -1,0 +1,47 @@
+# Second, independent guard against Supabase pausing the free project after 7 days
+# without activity (the first is the daily Vercel Schedule in vercel.json). Every two days it calls the
+# site's keep-alive endpoint, which runs one small query on the database.
+#
+# Needs two repository secrets (Settings -> Secrets and variables -> Actions):
+#   KEEPALIVE_URL  the full address, e.g. https://<your-site>.vercel.app/api/cron/keep-alive
+#   CRON_SECRET    the same value as CRON_SECRET in Vercel
+#
+# A failed run shows a red X under the Actions tab, and GitHub e-mails about it
+# (Settings -> Notifications -> Actions on your GitHub account).
+
+name: Keep Supabase awake
+
+on:
+  schedule:
+    # 06:17 UTC on every second day of the month. Not on the hour: GitHub delays
+    # scheduled runs most at the start of every hour.
+    - cron: "17 6 */2 * *"
+  # A "Run workflow" button under Actions, for a manual check.
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the keep-alive endpoint
+        env:
+          KEEPALIVE_URL: ${{ secrets.KEEPALIVE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$KEEPALIVE_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::error::Missing secret KEEPALIVE_URL or CRON_SECRET"
+            exit 1
+          fi
+          # Retries cover a cold start or a short network error.
+          body=$(curl --silent --show-error --fail-with-body --max-time 30 \
+            --retry 3 --retry-delay 10 --retry-all-errors \
+            -H "Authorization: Bearer $CRON_SECRET" "$KEEPALIVE_URL") || {
+            echo "::error::The endpoint failed: $body"
+            exit 1
+          }
+          echo "Response: $body"
+          # The endpoint answers {"ok":true} only after the database query succeeded.
+          echo "$body" | grep -q '"ok":true' || { echo "::error::Unexpected response"; exit 1; }

@@ -9,7 +9,7 @@
 - Next.js (App Router) + TypeScript
 - Tailwind CSS, עברית מימין לשמאל (`dir="rtl"`, `lang="he"`)
 - Supabase: מסד נתונים, Auth, Storage
-- Vercel לאחסון, Vercel Cron למשימה היומית
+- Vercel לאחסון; המשימה היומית ששומרת את Supabase ער: Vercel Schedules, ובנוסף GitHub Actions כל יומיים (`.github/workflows/keep-alive.yml`)
 - Vitest לבדיקות
 
 ## פקודות
