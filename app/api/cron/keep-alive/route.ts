@@ -20,10 +20,16 @@ export async function GET(request: Request) {
     return Response.json({ ok: false, reason: "missing_secret_key" }, { status: 500 });
   }
 
-  // Counts rows without reading any of them.
-  const { error } = await supabase.from("events").select("id", { count: "exact", head: true });
+  // One id, as the secret-key role (service_role). It may read only events.id (see the
+  // migration 20261231120000_keep_alive_grant.sql). A GET and not a HEAD request: on HEAD,
+  // Supabase sends no error body, so the logs would not show why it failed.
+  const { error, status } = await supabase.from("events").select("id").limit(1);
   if (error) {
-    console.error("keep-alive failed: " + JSON.stringify({ code: error.code, message: error.message }));
+    // Supabase's code and message only: no keys, no data.
+    console.error(
+      "keep-alive failed: " +
+        JSON.stringify({ status, code: error.code, message: error.message, hint: error.hint }),
+    );
     return Response.json({ ok: false, reason: "database_error" }, { status: 500 });
   }
   return Response.json({ ok: true });

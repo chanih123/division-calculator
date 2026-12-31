@@ -1127,6 +1127,29 @@ describe("stage 8: sign-up, login e-mail, receipts, site admin", () => {
   });
 });
 
+describe("keep-alive task (secret key = service_role)", () => {
+  async function asServiceRole<T extends Record<string, unknown>>(sql: string): Promise<T[]> {
+    await db.admin("set role service_role");
+    try {
+      return await db.admin<T>(sql);
+    } finally {
+      await db.admin("reset role");
+    }
+  }
+
+  it("can run the keep-alive query on events.id", async () => {
+    await setupEvent();
+    const rows = await asServiceRole<{ id: string }>("select id from public.events limit 1");
+    expect(rows).toHaveLength(1);
+  });
+
+  it("can read only the id column, and nothing else", async () => {
+    await expect(asServiceRole("select name from public.events limit 1")).rejects.toThrow(DENIED);
+    await expect(asServiceRole("select invite_token from public.events limit 1")).rejects.toThrow(DENIED);
+    await expect(asServiceRole("select id from public.profiles limit 1")).rejects.toThrow(DENIED);
+  });
+});
+
 describe("manual check script (supabase/tests/rls_check.sql)", () => {
   it("passes every check and leaves no test data behind", async () => {
     const sql = readFileSync(path.resolve(process.cwd(), "supabase", "tests", "rls_check.sql"), "utf8");

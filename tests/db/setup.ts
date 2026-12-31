@@ -10,7 +10,9 @@ import path from "node:path";
 const SUPABASE_STUB = `
   create role anon nologin;
   create role authenticated nologin;
-  grant usage on schema public to anon, authenticated;
+  -- The secret key's role. Bypasses RLS, but still needs table grants.
+  create role service_role nologin bypassrls;
+  grant usage on schema public to anon, authenticated, service_role;
 
   create schema auth;
   grant usage on schema auth to anon, authenticated;
