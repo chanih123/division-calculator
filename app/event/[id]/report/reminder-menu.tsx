@@ -12,14 +12,22 @@ export interface ReminderLink {
  * Organizer only: the chat button next to a pending transfer. Opens a button for
  * each recipient; each one opens WhatsApp with the message ready (sending is by hand).
  */
-export function ReminderMenu({ links, emptyText }: { links: ReminderLink[]; emptyText: string }) {
+export function ReminderMenu({
+  links,
+  emptyText,
+  label = "תזכורת בוואטסאפ",
+}: {
+  links: ReminderLink[];
+  emptyText: string;
+  label?: string;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        aria-label="תזכורת בוואטסאפ"
+        aria-label={label}
         aria-expanded={open}
         className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-tint text-link"
       >

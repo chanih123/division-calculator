@@ -11,7 +11,7 @@ import { expenseMessages } from "@/lib/expenses/messages";
 import { settlementMessages } from "@/lib/settlement/messages";
 import { getSettlementState } from "@/lib/settlement/queries";
 import { formatWholeShekels, type PendingTransfer, type SettlementReport } from "@/lib/settlement/report";
-import { reminderMessage, reminderRecipients, whatsappLink } from "@/lib/settlement/whatsapp";
+import { reminderMessage, reminderRecipients, summaryMessage, whatsappLink } from "@/lib/settlement/whatsapp";
 import { createClient } from "@/lib/supabase/server";
 import { markTransfer, reopenEvent, unmarkTransfer } from "../../report-actions";
 import { CopyPhone } from "./copy-phone";
@@ -66,6 +66,7 @@ async function ReportScreen({ params }: { params: PageProps<"/event/[id]/report"
           <MyCard event={event} report={report} />
           <TransfersList event={event} report={report} />
           <Summary event={event} report={report} />
+          {perms.sendSummary && <SendSummary event={event} report={report} />}
         </>
       )}
 
@@ -159,10 +160,54 @@ function reminderLinks(event: EventDetails, t: PendingTransfer): ReminderLink[] 
     shekels: t.shekels,
     toPhone: receiver.paymentPhone,
   });
-  return reminderRecipients(payer).map((r) => ({
-    label: `וואטסאפ ל${r.name ?? formatPhone(`0${r.phone.slice(3)}`)}`,
-    href: whatsappLink(r.phone, text),
-  }));
+  return reminderRecipients(payer).map((r) => ({ label: recipientLabel(r.name, r.phone), href: whatsappLink(r.phone, text) }));
+}
+
+function recipientLabel(name: string | null, phone: string): string {
+  return `וואטסאפ ל${name ?? formatPhone(`0${phone.slice(3)}`)}`;
+}
+
+/** The end-of-event summary for one unit: a WhatsApp button for each of its people. */
+function summaryLinks(event: EventDetails, report: SettlementReport, unitId: string): ReminderLink[] {
+  const unit = unitById(event);
+  const u = unit(unitId);
+  const row = report.summary.find((r) => r.unitId === unitId);
+  if (!u || !row) return [];
+  const text = summaryMessage({
+    eventName: event.name,
+    shareShekels: row.shareShekels,
+    paidShekels: row.paidShekels,
+    pay: report.pending
+      .filter((t) => t.from === unitId)
+      .map((t) => ({ toName: unit(t.to)?.name ?? "", shekels: t.shekels, toPhone: unit(t.to)?.paymentPhone ?? null })),
+    receive: report.pending
+      .filter((t) => t.to === unitId)
+      .map((t) => ({ fromName: unit(t.from)?.name ?? "", shekels: t.shekels })),
+    hadPaidTransfers: report.paid.some((t) => t.from === unitId || t.to === unitId),
+  });
+  return reminderRecipients(u).map((r) => ({ label: recipientLabel(r.name, r.phone), href: whatsappLink(r.phone, text) }));
+}
+
+/** Organizer only: a summary message for every participant, not only those who owe. */
+function SendSummary({ event, report }: { event: EventDetails; report: SettlementReport }) {
+  return (
+    <section className="flex flex-col gap-2.5">
+      <h2 className="px-1 text-sm text-ink-soft">שליחת סיכום לכולם</h2>
+      <ul className="flex flex-col rounded-[20px] bg-white px-5">
+        {event.units.map((u) => (
+          <li key={u.id} className="flex flex-wrap items-center gap-3 border-t border-divider py-3 first:border-t-0">
+            <p className="min-w-0 flex-1 truncate text-base font-medium text-ink">{u.name}</p>
+            <ReminderMenu
+              links={summaryLinks(event, report, u.id)}
+              emptyText={settlementMessages.noPhoneForReminder}
+              label={`שליחת סיכום ל${u.name} בוואטסאפ`}
+            />
+          </li>
+        ))}
+      </ul>
+      <p className="px-1 text-xs text-ink-soft">כל אחד מקבל כמה יצא לו, כמה שילם, ומה נשאר להעביר או לקבל.</p>
+    </section>
+  );
 }
 
 /** Every transfer of this round: pending ones first, then the ones marked paid. */

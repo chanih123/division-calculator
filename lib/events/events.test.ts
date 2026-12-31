@@ -194,6 +194,7 @@ describe("permissions", () => {
       rotateInvite: true,
       close: true,
       reopen: false,
+      sendSummary: false,
     });
     expect(eventPermissions({ isOrganizer: true, status: "closed" }).changeSplitMethod).toBe(false);
     expect(eventPermissions({ isOrganizer: false, status: "open" }).rotateInvite).toBe(false);
@@ -205,6 +206,12 @@ describe("permissions", () => {
     expect(eventPermissions({ isOrganizer: true, status: "closed" }).reopen).toBe(true);
     expect(eventPermissions({ isOrganizer: true, status: "completed" }).reopen).toBe(true);
     expect(eventPermissions({ isOrganizer: false, status: "completed" }).reopen).toBe(false);
+  });
+
+  it("only organizers send the summary, once the event is closed or completed", () => {
+    expect(eventPermissions({ isOrganizer: true, status: "closed" }).sendSummary).toBe(true);
+    expect(eventPermissions({ isOrganizer: true, status: "completed" }).sendSummary).toBe(true);
+    expect(eventPermissions({ isOrganizer: false, status: "closed" }).sendSummary).toBe(false);
   });
 
   it("transfers: the paying unit or an organizer marks and unmarks; reminders for organizers", () => {

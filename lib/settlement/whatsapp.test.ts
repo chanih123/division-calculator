@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { settlementErrorMessage, settlementMessages } from "./messages";
-import { reminderMessage, reminderRecipients, toInternationalPhone, whatsappLink } from "./whatsapp";
+import { reminderMessage, reminderRecipients, summaryMessage, toInternationalPhone, whatsappLink } from "./whatsapp";
 
 describe("phone numbers for WhatsApp", () => {
   it("converts Israeli numbers to the international format", () => {
@@ -47,6 +47,67 @@ describe("reminder message", () => {
     expect(encoded).not.toMatch(/[ "&?#:₪א-ת]/);
     expect(decodeURIComponent(encoded)).toBe(text);
     expect(new URL(link).searchParams.get("text")).toBe(text);
+  });
+});
+
+describe("summary message to every participant", () => {
+  const base = { eventName: 'סופ"ש בצפון', hadPaidTransfers: false, pay: [], receive: [] };
+
+  it("a unit that pays: its share, what it paid, and whom to pay with the phone", () => {
+    expect(
+      summaryMessage({
+        ...base,
+        shareShekels: 1450,
+        paidShekels: 300,
+        pay: [{ toName: "משפחת מזרחי", shekels: 1150, toPhone: "0501234567" }],
+      }),
+    ).toBe(
+      "היי, סיכום ההתחשבנות של 'סופ\"ש בצפון': החלק שלכם יצא 1,450 ₪ (שילמתם 300 ₪). צריך להעביר 1,150 ₪ למשפחת מזרחי (050-1234567).",
+    );
+  });
+
+  it("paying two units, one without a phone", () => {
+    expect(
+      summaryMessage({
+        ...base,
+        shareShekels: 500,
+        paidShekels: 0,
+        pay: [
+          { toName: "משפחת לוי", shekels: 300, toPhone: "0521111111" },
+          { toName: "דני", shekels: 200, toPhone: null },
+        ],
+      }),
+    ).toBe(
+      "היי, סיכום ההתחשבנות של 'סופ\"ש בצפון': החלק שלכם יצא 500 ₪ (שילמתם 0 ₪). צריך להעביר 300 ₪ למשפחת לוי (052-1111111) ו-200 ₪ לדני.",
+    );
+  });
+
+  it("a unit that is owed: the total and who pays how much", () => {
+    expect(
+      summaryMessage({
+        ...base,
+        shareShekels: 300,
+        paidShekels: 700,
+        receive: [
+          { fromName: "משפחת כהן", shekels: 250 },
+          { fromName: "דני", shekels: 150 },
+        ],
+      }),
+    ).toBe(
+      "היי, סיכום ההתחשבנות של 'סופ\"ש בצפון': החלק שלכם יצא 300 ₪ (שילמתם 700 ₪). מגיע לכם 400 ₪: 250 ₪ ממשפחת כהן ו-150 ₪ מדני.",
+    );
+    expect(summaryMessage({ ...base, shareShekels: 300, paidShekels: 400, receive: [{ fromName: "דני", shekels: 100 }] })).toBe(
+      "היי, סיכום ההתחשבנות של 'סופ\"ש בצפון': החלק שלכם יצא 300 ₪ (שילמתם 400 ₪). מגיע לכם 100 ₪ מדני.",
+    );
+  });
+
+  it("nothing left: even from the start, or everything already marked paid", () => {
+    expect(summaryMessage({ ...base, shareShekels: 300, paidShekels: 300 })).toBe(
+      "היי, סיכום ההתחשבנות של 'סופ\"ש בצפון': החלק שלכם יצא 300 ₪ (שילמתם 300 ₪). אין צורך בהעברות.",
+    );
+    expect(summaryMessage({ ...base, shareShekels: 300, paidShekels: 100, hadPaidTransfers: true })).toBe(
+      "היי, סיכום ההתחשבנות של 'סופ\"ש בצפון': החלק שלכם יצא 300 ₪ (שילמתם 100 ₪). כל ההעברות שלכם כבר הוסדרו.",
+    );
   });
 });
 

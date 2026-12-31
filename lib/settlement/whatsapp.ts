@@ -26,6 +26,54 @@ export function reminderMessage(input: {
   return `היי, לפי ההתחשבנות של '${input.eventName}': אתה צריך להעביר ${grouping.format(input.shekels)} ₪ ל${input.toName}${phone}.`;
 }
 
+/** "א", "א וב", "א, ב וג". Before a number Hebrew writes "ו-" ("ו-50 ₪"). */
+function joinParts(parts: string[]): string {
+  if (parts.length <= 1) return parts[0] ?? "";
+  const last = parts.at(-1)!;
+  const and = /^\d/.test(last) ? "ו-" : "ו";
+  return `${parts.slice(0, -1).join(", ")} ${and}${last}`;
+}
+
+/**
+ * The end-of-event summary the organizer sends each unit: its share, what it paid,
+ * and what is still left: whom to pay (with their phone), or who pays it and how much.
+ * Only transfers still pending are listed; ones already marked paid are left out.
+ *
+ * "היי, סיכום ההתחשבנות של 'סופ"ש בצפון': החלק שלכם יצא 450 ₪ (שילמתם 300 ₪).
+ *  צריך להעביר 150 ₪ למשפחת מזרחי (050-1234567)."
+ */
+export function summaryMessage(input: {
+  eventName: string;
+  shareShekels: number;
+  paidShekels: number;
+  pay: { toName: string; shekels: number; toPhone: string | null }[];
+  receive: { fromName: string; shekels: number }[];
+  /** Some of this unit's transfers were already marked paid. */
+  hadPaidTransfers: boolean;
+}): string {
+  const head = `היי, סיכום ההתחשבנות של '${input.eventName}': החלק שלכם יצא ${grouping.format(input.shareShekels)} ₪ (שילמתם ${grouping.format(input.paidShekels)} ₪).`;
+
+  const lines: string[] = [];
+  if (input.pay.length > 0) {
+    const parts = input.pay.map(
+      (t) => `${grouping.format(t.shekels)} ₪ ל${t.toName}${t.toPhone ? ` (${formatPhone(t.toPhone)})` : ""}`,
+    );
+    lines.push(`צריך להעביר ${joinParts(parts)}.`);
+  }
+  if (input.receive.length === 1) {
+    const t = input.receive[0];
+    lines.push(`מגיע לכם ${grouping.format(t.shekels)} ₪ מ${t.fromName}.`);
+  } else if (input.receive.length > 1) {
+    const total = input.receive.reduce((sum, t) => sum + t.shekels, 0);
+    const parts = input.receive.map((t) => `${grouping.format(t.shekels)} ₪ מ${t.fromName}`);
+    lines.push(`מגיע לכם ${grouping.format(total)} ₪: ${joinParts(parts)}.`);
+  }
+  if (lines.length === 0) {
+    lines.push(input.hadPaidTransfers ? "כל ההעברות שלכם כבר הוסדרו." : "אין צורך בהעברות.");
+  }
+  return `${head} ${lines.join(" ")}`;
+}
+
 /** A link that opens WhatsApp to this number with the message ready. */
 export function whatsappLink(internationalPhone: string, text: string): string {
   return `https://wa.me/${internationalPhone}?text=${encodeURIComponent(text)}`;

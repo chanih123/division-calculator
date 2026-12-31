@@ -32,6 +32,8 @@ export function eventPermissions(actor: { isOrganizer: boolean; status: EventSta
     rotateInvite: actor.isOrganizer,
     close: open && actor.isOrganizer,
     reopen: !open && actor.isOrganizer,
+    /** The WhatsApp summary to every participant, from the settlement report. */
+    sendSummary: !open && actor.isOrganizer,
   };
 }
 
