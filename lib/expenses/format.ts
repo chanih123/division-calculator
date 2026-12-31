@@ -36,12 +36,12 @@ export interface DayGroup<T> {
   items: T[];
 }
 
-/** Expenses grouped by day, oldest day first; inside a day, in the order they were entered. */
+/** Expenses grouped by day, newest day first; inside a day, the last one entered first. */
 export function groupByDay<T extends { expense_date: string; created_at: string; amount: number }>(
   expenses: T[],
 ): DayGroup<T>[] {
   const sorted = [...expenses].sort(
-    (a, b) => a.expense_date.localeCompare(b.expense_date) || a.created_at.localeCompare(b.created_at),
+    (a, b) => b.expense_date.localeCompare(a.expense_date) || b.created_at.localeCompare(a.created_at),
   );
   const groups: DayGroup<T>[] = [];
   for (const e of sorted) {

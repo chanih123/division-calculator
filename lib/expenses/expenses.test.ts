@@ -318,12 +318,12 @@ describe("formatting", () => {
     expect(dayLabel("2026-12-06")).toBe("ראשון · 6.12");
   });
 
-  it("groups by day with the day's total, oldest first", () => {
-    const shuffled = [expenses[2], expenses[1], expenses[0]];
+  it("groups by day with the day's total, newest first", () => {
+    const shuffled = [expenses[2], expenses[0], expenses[1]];
     const groups = groupByDay(shuffled);
     expect(groups.map((g) => [g.label, g.total, g.items.map((e) => e.id)])).toEqual([
-      ["שישי · 4.12", 136_000, ["zimmer", "wine"]],
       ["שבת · 5.12", 90_000, ["restaurant"]],
+      ["שישי · 4.12", 136_000, ["wine", "zimmer"]],
     ]);
   });
 
